@@ -12,7 +12,7 @@
 
 ## Why textEd
 
-**textEd** opens straight into a blank page so you can start writing right away. It is built for quick notes, logs, configuration files, and very large documents—without ads, accounts, or background activity.
+**textEd** is a lightweight, fast, private, offline-only text editor built for Android—made to handle everything from quick notes to massive logs and data files effortlessly, with zero ads, accounts, or bloat.
 
 ## What it does
 
@@ -29,8 +29,7 @@
 
 ## Download
 
-- **F-Droid** — *Coming soon* (this repository is structured for F-Droid listing)
-- **GitHub Releases** — Check the Releases tab once the first tagged build is published
+- **GitHub Releases** — Download the latest APK from the Releases tab once tagged builds are published
 
 ## Versions
 

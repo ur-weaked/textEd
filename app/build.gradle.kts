@@ -6,12 +6,12 @@ plugins {
 
 android {
     namespace = "wkd.texted.app"
-    compileSdk = 36
+    compileSdk = 35
 
     defaultConfig {
         applicationId = "wkd.texted.app"
         minSdk = 24
-        targetSdk = 36
+        targetSdk = 35
         versionCode = 26122901
         versionName = "26.12.29"
 
