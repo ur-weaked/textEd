@@ -124,8 +124,9 @@ object TextDocumentEngine {
     }
 
     private fun isValidUtf8(bytes: ByteArray): Boolean {
+        val limit = bytes.size.coerceAtMost(512 * 1024)
         var i = 0
-        while (i < bytes.size) {
+        while (i < limit) {
             val b = bytes[i].toInt() and 0xFF
             val remaining = when {
                 b <= 0x7F -> 0
@@ -135,6 +136,7 @@ object TextDocumentEngine {
                 else -> return false
             }
             if (i + remaining >= bytes.size) return false
+            if (i + remaining >= limit) break // truncated only by sample cap
             for (j in 1..remaining) {
                 val next = bytes[i + j].toInt() and 0xFF
                 if ((next and 0xC0) != 0x80) return false

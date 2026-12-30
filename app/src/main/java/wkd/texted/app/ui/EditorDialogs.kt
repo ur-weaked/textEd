@@ -69,6 +69,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
@@ -288,13 +289,36 @@ fun ClipboardDrawerContent(
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(
-                        text = "Starts off. Turning this on automatically saves text you copy or cut in textEd (up to 25 recent items, 64 KB max each) and replaces the oldest unpinned copy when full. Only pinned items stay saved; unpinned items clear when you close textEd.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(12.dp),
-                    )
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Text(
+                            text = "How Clipboard history works",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "• Auto-saves text you copy or cut (up to 25 items, 64 KB each).",
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = "• Replaces the oldest unpinned item when full.",
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = "• Pinned items stay saved; unpinned clear on exit.",
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
 
@@ -311,7 +335,7 @@ fun ClipboardDrawerContent(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(
-                            modifier = Modifier.padding(18.dp),
+                            modifier = Modifier.padding(20.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
@@ -319,20 +343,21 @@ fun ClipboardDrawerContent(
                                 AppIcons.ContentPaste,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(22.dp),
+                                modifier = Modifier.size(24.dp),
                             )
                             Text(
-                                text = if (historyEnabled) "No saved copies yet" else "Clipboard history is off",
-                                style = MaterialTheme.typography.titleSmall,
+                                text = if (historyEnabled) "Nothing saved yet" else "Clipboard history is off",
+                                fontSize = 15.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
                             Text(
                                 text = if (historyEnabled) {
-                                    "Copy or cut text in textEd to save it here automatically."
+                                    "Copy or cut text and it will appear here automatically."
                                 } else {
-                                    "Turn on Save clipboard history above to start auto-saving."
+                                    "Toggle Save clipboard history above to start saving."
                                 },
-                                style = MaterialTheme.typography.bodySmall,
+                                fontSize = 13.sp,
+                                lineHeight = 18.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center,
                             )

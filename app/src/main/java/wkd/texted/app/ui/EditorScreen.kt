@@ -19,26 +19,28 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.TextSelectionColors
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -46,6 +48,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedTextField
@@ -73,8 +76,17 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -84,11 +96,15 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import wkd.texted.app.data.EditorPreferences
 import wkd.texted.app.data.PreferencesStore
 import wkd.texted.app.data.RecentFileEntry
@@ -99,9 +115,14 @@ import wkd.texted.app.data.ViewportThemeMode
 import wkd.texted.app.engine.ClipboardEntry
 import wkd.texted.app.engine.EncodingOption
 import wkd.texted.app.engine.FileTier
+import wkd.texted.app.engine.LineBuffer
 import wkd.texted.app.engine.LineBreakStyle
+import wkd.texted.app.engine.LineEditPatch
+import wkd.texted.app.engine.LineSearchResult
 import wkd.texted.app.engine.TextDocumentEngine
 import java.io.File
+import java.io.FilterInputStream
+import java.io.InputStream
 
 private enum class MenuView {
     ROOT,
@@ -121,6 +142,23 @@ private data class PendingLargeFile(
     val name: String,
     val byteSize: Long,
 )
+
+private class CountingInputStream(input: InputStream) : FilterInputStream(input) {
+    var bytesRead: Long = 0L
+        private set
+
+    override fun read(): Int {
+        val b = super.read()
+        if (b >= 0) bytesRead++
+        return b
+    }
+
+    override fun read(b: ByteArray, off: Int, len: Int): Int {
+        val n = super.read(b, off, len)
+        if (n > 0) bytesRead += n
+        return n
+    }
+}
 
 private fun hasFullStorageAccess(context: Context): Boolean =
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -156,55 +194,111 @@ private fun resolvePrimaryExternalFile(uri: Uri): File? {
     return null
 }
 
+private fun computeMaxSegmentLength(lines: List<String>): Int {
+    var maxLen = 0
+    for (i in lines.indices) {
+        val len = lines[i].length
+        if (len > maxLen) maxLen = len
+    }
+    return maxLen
+}
+
+private fun resolveLogicalLine(logicalNumbers: IntArray, segmentIndex: Int): Int {
+    if (logicalNumbers.isEmpty()) return 1
+    var i = segmentIndex.coerceIn(0, logicalNumbers.lastIndex)
+    while (i >= 0) {
+        val num = logicalNumbers[i]
+        if (num > 0) return num
+        i--
+    }
+    return 1
+}
+
+private fun extractClipText(context: Context, cm: ClipboardManager?): String {
+    val clip = runCatching { cm?.primaryClip }.getOrNull() ?: return ""
+    if (clip.itemCount <= 0) return ""
+    if (clip.itemCount == 1) {
+        return runCatching { clip.getItemAt(0)?.coerceToText(context)?.toString().orEmpty() }
+            .getOrDefault("")
+    }
+    val sb = StringBuilder()
+    for (i in 0 until clip.itemCount) {
+        val piece = runCatching { clip.getItemAt(i)?.coerceToText(context)?.toString().orEmpty() }
+            .getOrDefault("")
+        if (piece.isNotEmpty()) {
+            if (sb.isNotEmpty()) sb.append('\n')
+            sb.append(piece)
+        }
+    }
+    return sb.toString()
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun EditorApp(
+fun EditorScreen(
     preferences: EditorPreferences,
-    onUpdatePreferences: (EditorPreferences) -> Unit,
     store: PreferencesStore,
     incomingUri: Uri?,
     onConsumeIncomingUri: () -> Unit,
+    onUpdatePreferences: (EditorPreferences) -> Unit,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val lazyListState = rememberLazyListState()
+    val hScroll = rememberScrollState()
+    val activeFocusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
 
-    var hasStoragePermission by remember { mutableStateOf(hasFullStorageAccess(context)) }
-    var showStoragePrompt by remember { mutableStateOf(false) }
+    val latestPreferences by rememberUpdatedState(preferences)
 
     var fileUri by remember { mutableStateOf<Uri?>(null) }
     var fileName by remember { mutableStateOf("textEd") }
-    var editorValue by remember { mutableStateOf(TextFieldValue("")) }
-    var savedText by remember { mutableStateOf("") }
-    var rawBytes by remember { mutableStateOf<ByteArray?>(null) }
     var encoding by remember { mutableStateOf(EncodingOption.UTF_8) }
     var lineBreak by remember { mutableStateOf(LineBreakStyle.LF) }
-    var byteSize by remember { mutableStateOf(0L) }
+    var byteSize by remember { mutableLongStateOf(0L) }
     var readOnly by remember { mutableStateOf(false) }
-    var selectMode by remember { mutableStateOf(false) }
+    var isDirty by remember { mutableStateOf(false) }
+    var isBusy by remember { mutableStateOf(false) }
     var largeBannerDismissed by remember { mutableStateOf(false) }
-    var lastVisibleToolbarMode by remember {
-        mutableStateOf(
-            if (preferences.toolbarMode == ToolbarMode.HIDDEN) ToolbarMode.DOCKED
-            else preferences.toolbarMode
-        )
+
+    // Plain backing buffers instead of SnapshotStateList to avoid Compose snapshot churn on large files.
+    // Every segment is strictly <= LineBuffer.MAX_SEGMENT_CHARS (4,096 chars); continuations rejoin with "".
+    var docLines by remember { mutableStateOf(arrayListOf("")) }
+    var docContinuations by remember { mutableStateOf(booleanArrayOf(false)) }
+    var logicalLineNumbers by remember { mutableStateOf(intArrayOf(1)) }
+    var logicalLineCount by remember { mutableIntStateOf(1) }
+    var maxSegmentLen by remember { mutableIntStateOf(0) }
+    var docVersion by remember { mutableIntStateOf(0) }
+
+    var activeLineIndex by remember { mutableIntStateOf(0) }
+    var activeLineField by remember { mutableStateOf(TextFieldValue("")) }
+    var focusTrigger by remember { mutableIntStateOf(0) }
+    var selectAllActive by remember { mutableStateOf(false) }
+    var selectMode by remember { mutableStateOf(false) }
+
+    // Compact delta-based undo/redo (stores only changed segments, not whole files).
+    val undoPatches = remember { mutableStateListOf<LineEditPatch>() }
+    val redoPatches = remember { mutableStateListOf<LineEditPatch>() }
+
+    // Cached stats for Properties dialog (computed lazily off the main thread).
+    var propWordCount by remember { mutableLongStateOf(0L) }
+    var propCharCount by remember { mutableLongStateOf(0L) }
+
+    val recentFiles = remember {
+        mutableStateListOf<RecentFileEntry>().apply { addAll(store.loadRecentFiles()) }
+    }
+    val clipboardItems = remember {
+        mutableStateListOf<ClipboardEntry>().apply { addAll(store.loadPinnedClipboard()) }
     }
     var lastCopiedSnippet by remember { mutableStateOf("") }
     var lastRecordedClip by remember { mutableStateOf("") }
     var lastRecordedAtMs by remember { mutableLongStateOf(0L) }
 
-    val undoStack = remember { mutableStateListOf<TextFieldValue>() }
-    val redoStack = remember { mutableStateListOf<TextFieldValue>() }
-    val clipboardItems = remember {
-        mutableStateListOf<ClipboardEntry>().apply { addAll(store.loadPinnedClipboard()) }
-    }
-    val recentFiles = remember {
-        mutableStateListOf<RecentFileEntry>().apply { addAll(store.loadRecentFiles()) }
-    }
-
-    // Find & Replace state
+    var menuExpanded by remember { mutableStateOf(false) }
+    var menuView by remember { mutableStateOf(MenuView.ROOT) }
     var findOpen by remember { mutableStateOf(false) }
     var replaceOpen by remember { mutableStateOf(false) }
     var findQuery by remember { mutableStateOf("") }
@@ -213,10 +307,9 @@ fun EditorApp(
     var wholeWord by remember { mutableStateOf(false) }
     var useRegex by remember { mutableStateOf(false) }
     var activeMatchIndex by remember { mutableIntStateOf(0) }
+    var searchResult by remember { mutableStateOf<LineSearchResult?>(null) }
+    var searchVersion by remember { mutableIntStateOf(0) }
 
-    // Menus & overlays
-    var menuExpanded by remember { mutableStateOf(false) }
-    var menuView by remember { mutableStateOf(MenuView.ROOT) }
     var showPreferences by remember { mutableStateOf(false) }
     var showHistory by remember { mutableStateOf(false) }
     var showProperties by remember { mutableStateOf(false) }
@@ -225,19 +318,25 @@ fun EditorApp(
     var showGoToLine by remember { mutableStateOf(false) }
     var showHelp by remember { mutableStateOf(false) }
     var showInfo by remember { mutableStateOf(false) }
+    var showStoragePrompt by remember { mutableStateOf(false) }
+    var hasStoragePermission by remember { mutableStateOf(hasFullStorageAccess(context)) }
     var pendingLargeFile by remember { mutableStateOf<PendingLargeFile?>(null) }
     var pendingGuardAction by remember { mutableStateOf<PendingGuardAction?>(null) }
-
-    val latestPreferences by rememberUpdatedState(preferences)
+    var lastVisibleToolbarMode by remember {
+        mutableStateOf(
+            if (preferences.toolbarMode == ToolbarMode.HIDDEN) ToolbarMode.DOCKED else preferences.toolbarMode
+        )
+    }
 
     val legacyPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
         hasStoragePermission = hasFullStorageAccess(context)
+        onUpdatePreferences(latestPreferences.copy(storagePromptSeen = true))
     }
 
     fun requestStoragePermission() {
-        onUpdatePreferences(preferences.copy(storagePromptSeen = true))
+        onUpdatePreferences(latestPreferences.copy(storagePromptSeen = true))
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val intent = Intent(
                 Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
@@ -258,6 +357,20 @@ fun EditorApp(
         }
     }
 
+    fun refreshLineMetadata(nextContinuations: BooleanArray, recomputeMaxLen: Boolean = false) {
+        val numbers = LineBuffer.buildLogicalLineNumbers(nextContinuations)
+        docContinuations = nextContinuations
+        logicalLineNumbers = numbers
+        var count = 0
+        for (i in nextContinuations.indices) {
+            if (!nextContinuations[i]) count++
+        }
+        logicalLineCount = count.coerceAtLeast(1)
+        if (recomputeMaxLen) {
+            maxSegmentLen = computeMaxSegmentLength(docLines)
+        }
+    }
+
     fun recordClipboardHistory(snippet: String) {
         if (!latestPreferences.saveClipboardHistory || snippet.isEmpty()) return
         val now = System.currentTimeMillis()
@@ -275,17 +388,14 @@ fun EditorApp(
         store.savePinnedClipboard(updated)
     }
 
-    // Listen to Android system clipboard changes while textEd is active and history is ON,
-    // so native text-selection Copy/Cut popups also auto-save into Clipboard.
+    // Listen to system clipboard changes while history is ON so native Copy/Cut popups also save.
     DisposableEffect(preferences.saveClipboardHistory) {
         if (!preferences.saveClipboardHistory) {
             onDispose {}
         } else {
             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
             val listener = ClipboardManager.OnPrimaryClipChangedListener {
-                val clipText = runCatching {
-                    cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
-                }.getOrDefault("")
+                val clipText = extractClipText(context, cm)
                 if (clipText.isNotEmpty()) {
                     lastCopiedSnippet = clipText
                     recordClipboardHistory(clipText)
@@ -296,7 +406,6 @@ fun EditorApp(
         }
     }
 
-    // Refresh permission flag whenever the user returns from system settings.
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
@@ -313,22 +422,46 @@ fun EditorApp(
         }
     }
 
-    val currentText = editorValue.text
-    val isDirty = currentText != savedText
+    LaunchedEffect(focusTrigger) {
+        if (focusTrigger > 0 && !readOnly) {
+            runCatching { activeFocusRequester.requestFocus() }
+            keyboardController?.show()
+        }
+    }
+
+    // Run search asynchronously off the main thread with a short debounce.
+    LaunchedEffect(findOpen, findQuery, caseSensitive, wholeWord, useRegex, searchVersion) {
+        if (!findOpen || findQuery.isEmpty()) {
+            searchResult = null
+            return@LaunchedEffect
+        }
+        delay(180)
+        val snapshot = ArrayList(docLines)
+        val result = withContext(Dispatchers.Default) {
+            LineBuffer.findMatches(snapshot, findQuery, caseSensitive, wholeWord, useRegex)
+        }
+        searchResult = result
+        activeMatchIndex = if (result.matches.isEmpty()) 0 else activeMatchIndex.coerceIn(0, result.matches.lastIndex)
+    }
+
+    // Compute word/char counts lazily only when Properties dialog opens.
+    LaunchedEffect(showProperties) {
+        if (showProperties) {
+            val snapshot = ArrayList(docLines)
+            val contSnapshot = docContinuations.copyOf()
+            val (words, chars) = withContext(Dispatchers.Default) {
+                LineBuffer.countWords(snapshot) to LineBuffer.countChars(snapshot, contSnapshot)
+            }
+            propWordCount = words
+            propCharCount = chars
+        }
+    }
+
     val isUntitled = fileUri == null
-    val isLargeFile = byteSize >= TextDocumentEngine.LARGE_FILE_BYTES
-    val lineCount = remember(currentText) { TextDocumentEngine.countLines(currentText) }
-    val wordCount = remember(currentText) { TextDocumentEngine.countWords(currentText) }
-    val (cursorLine, cursorCol) = remember(currentText, editorValue.selection.start) {
-        TextDocumentEngine.offsetToLineCol(currentText, editorValue.selection.start)
-    }
+    val isWrapPaused = byteSize >= LineBuffer.AUTO_DISABLE_WRAP_BYTES
+    val cursorLogicalLine = resolveLogicalLine(logicalLineNumbers, activeLineIndex).coerceIn(1, logicalLineCount)
+    val cursorCol = (activeLineField.selection.start + 1).coerceAtLeast(1)
 
-    val searchResult = remember(findOpen, currentText, findQuery, caseSensitive, wholeWord, useRegex) {
-        if (!findOpen || findQuery.isEmpty()) null
-        else TextDocumentEngine.findMatches(currentText, findQuery, caseSensitive, wholeWord, useRegex)
-    }
-
-    // Standard Back-button handling: close overlays first, then prompt Save/Discard/Cancel if dirty.
     BackHandler(enabled = drawerState.isOpen || menuExpanded || findOpen || showPreferences || isDirty) {
         when {
             drawerState.isOpen -> scope.launch { drawerState.close() }
@@ -349,13 +482,216 @@ fun EditorApp(
         scope.launch { snackbarHostState.showSnackbar(msg) }
     }
 
-    fun pushEdit(next: TextFieldValue) {
-        if (next.text != editorValue.text) {
-            undoStack.add(editorValue)
-            if (undoStack.size > 150) undoStack.removeAt(0)
-            redoStack.clear()
+    fun activateLine(index: Int, col: Int? = null, requestFocus: Boolean = true) {
+        val safeIdx = index.coerceIn(0, (docLines.size - 1).coerceAtLeast(0))
+        val text = docLines.getOrElse(safeIdx) { "" }
+        val safeCol = (col ?: text.length).coerceIn(0, text.length)
+        activeLineIndex = safeIdx
+        activeLineField = TextFieldValue(text, selection = TextRange(safeCol))
+        if (requestFocus && !readOnly) {
+            focusTrigger++
         }
-        editorValue = next
+    }
+
+    fun pushPatch(patch: LineEditPatch) {
+        undoPatches.add(patch)
+        if (undoPatches.size > LineBuffer.MAX_UNDO_PATCHES) {
+            undoPatches.removeAt(0)
+        }
+        redoPatches.clear()
+        isDirty = true
+        selectAllActive = false
+        if (findOpen) searchVersion++
+    }
+
+    fun applyLineEdit(nextField: TextFieldValue) {
+        if (readOnly) {
+            activeLineField = activeLineField.copy(selection = nextField.selection)
+            return
+        }
+        val oldIdx = activeLineIndex.coerceIn(0, (docLines.size - 1).coerceAtLeast(0))
+        val oldLine = docLines.getOrElse(oldIdx) { "" }
+        if (nextField.text == oldLine) {
+            activeLineField = nextField
+            return
+        }
+
+        val oldCol = activeLineField.selection.start.coerceIn(0, oldLine.length)
+        val oldCont = docContinuations.getOrElse(oldIdx) { false }
+        val needsResplit = nextField.text.indexOf('\n') >= 0 ||
+            nextField.text.indexOf('\r') >= 0 ||
+            nextField.text.length > LineBuffer.MAX_SEGMENT_CHARS
+
+        if (needsResplit) {
+            val (inserted, insertedCont) = LineBuffer.splitNormalizedLines(nextField.text)
+            if (insertedCont.isNotEmpty()) {
+                insertedCont[0] = oldCont
+            }
+            val rawSelEnd = nextField.selection.end.coerceIn(0, nextField.text.length)
+            val prefix = nextField.text.substring(0, rawSelEnd)
+            val (prefixLines, _) = LineBuffer.splitNormalizedLines(prefix)
+            val targetLine = (oldIdx + prefixLines.lastIndex).coerceIn(0, oldIdx + inserted.lastIndex)
+            val targetCol = prefixLines.last().length
+
+            val nextCont = LineBuffer.applySegmentPatch(
+                lines = docLines,
+                continuations = docContinuations,
+                startLine = oldIdx,
+                removeCount = 1,
+                insertLines = inserted,
+                insertContinuations = insertedCont,
+            )
+            refreshLineMetadata(nextCont, recomputeMaxLen = false)
+            val insertedMax = computeMaxSegmentLength(inserted)
+            if (insertedMax > maxSegmentLen) maxSegmentLen = insertedMax
+            byteSize = (byteSize + (nextField.text.length - oldLine.length)).coerceAtLeast(0L)
+            pushPatch(
+                LineEditPatch(
+                    startLine = oldIdx,
+                    oldLines = listOf(oldLine),
+                    oldContinuations = booleanArrayOf(oldCont),
+                    newLines = inserted,
+                    newContinuations = insertedCont,
+                    oldLineIndex = oldIdx,
+                    oldCol = oldCol,
+                    newLineIndex = targetLine,
+                    newCol = targetCol,
+                )
+            )
+            docVersion++
+            val placedText = docLines.getOrElse(targetLine) { "" }
+            activeLineIndex = targetLine
+            activeLineField = TextFieldValue(
+                placedText,
+                selection = TextRange(targetCol.coerceIn(0, placedText.length)),
+            )
+            scope.launch {
+                val visible = lazyListState.layoutInfo.visibleItemsInfo
+                if (visible.none { it.index == targetLine }) {
+                    lazyListState.scrollToItem(targetLine)
+                }
+            }
+            return
+        }
+
+        // Fast path: single segment edit within MAX_SEGMENT_CHARS (zero array reallocations).
+        docLines[oldIdx] = nextField.text
+        if (nextField.text.length > maxSegmentLen) maxSegmentLen = nextField.text.length
+        byteSize = (byteSize + (nextField.text.length - oldLine.length)).coerceAtLeast(0L)
+        pushPatch(
+            LineEditPatch(
+                startLine = oldIdx,
+                oldLines = listOf(oldLine),
+                oldContinuations = booleanArrayOf(oldCont),
+                newLines = listOf(nextField.text),
+                newContinuations = booleanArrayOf(oldCont),
+                oldLineIndex = oldIdx,
+                oldCol = oldCol,
+                newLineIndex = oldIdx,
+                newCol = nextField.selection.start.coerceIn(0, nextField.text.length),
+            )
+        )
+        docVersion++
+        activeLineField = nextField
+    }
+
+    fun mergeCurrentLineUp() {
+        if (readOnly || activeLineIndex <= 0 || docLines.size <= 1) return
+        val curIdx = activeLineIndex
+        val prevIdx = curIdx - 1
+        val prevLine = docLines[prevIdx]
+        val curLine = docLines[curIdx]
+        val prevCont = docContinuations.getOrElse(prevIdx) { false }
+        val curCont = docContinuations.getOrElse(curIdx) { false }
+        val mergedRaw = prevLine + curLine
+        val joinCol = prevLine.length
+
+        val (inserted, insertedCont) = LineBuffer.splitNormalizedLines(mergedRaw)
+        if (insertedCont.isNotEmpty()) {
+            insertedCont[0] = prevCont
+        }
+        val (prefixLines, _) = LineBuffer.splitNormalizedLines(prevLine)
+        val targetLine = (prevIdx + prefixLines.lastIndex).coerceIn(0, prevIdx + inserted.lastIndex)
+        val targetCol = prefixLines.last().length
+
+        val nextCont = LineBuffer.applySegmentPatch(
+            lines = docLines,
+            continuations = docContinuations,
+            startLine = prevIdx,
+            removeCount = 2,
+            insertLines = inserted,
+            insertContinuations = insertedCont,
+        )
+        refreshLineMetadata(nextCont, recomputeMaxLen = false)
+        val insertedMax = computeMaxSegmentLength(inserted)
+        if (insertedMax > maxSegmentLen) maxSegmentLen = insertedMax
+        if (!curCont) {
+            byteSize = (byteSize - 1L).coerceAtLeast(0L)
+        }
+        pushPatch(
+            LineEditPatch(
+                startLine = prevIdx,
+                oldLines = listOf(prevLine, curLine),
+                oldContinuations = booleanArrayOf(prevCont, curCont),
+                newLines = inserted,
+                newContinuations = insertedCont,
+                oldLineIndex = curIdx,
+                oldCol = 0,
+                newLineIndex = targetLine,
+                newCol = targetCol.coerceAtLeast(0).coerceAtMost(inserted.lastOrNull()?.length ?: joinCol),
+            )
+        )
+        docVersion++
+        val placedText = docLines.getOrElse(targetLine) { "" }
+        activeLineIndex = targetLine
+        activeLineField = TextFieldValue(
+            placedText,
+            selection = TextRange(targetCol.coerceIn(0, placedText.length)),
+        )
+    }
+
+    fun undoEdit() {
+        if (undoPatches.isEmpty() || readOnly) return
+        val patch = undoPatches.removeAt(undoPatches.lastIndex)
+        val nextCont = LineBuffer.applySegmentPatch(
+            lines = docLines,
+            continuations = docContinuations,
+            startLine = patch.startLine,
+            removeCount = patch.newLines.size,
+            insertLines = patch.oldLines,
+            insertContinuations = patch.oldContinuations,
+        )
+        refreshLineMetadata(nextCont, recomputeMaxLen = false)
+        val oldMax = computeMaxSegmentLength(patch.oldLines)
+        if (oldMax > maxSegmentLen) maxSegmentLen = oldMax
+        redoPatches.add(patch)
+        isDirty = undoPatches.isNotEmpty()
+        selectAllActive = false
+        docVersion++
+        activateLine(patch.oldLineIndex, patch.oldCol, requestFocus = false)
+        if (findOpen) searchVersion++
+    }
+
+    fun redoEdit() {
+        if (redoPatches.isEmpty() || readOnly) return
+        val patch = redoPatches.removeAt(redoPatches.lastIndex)
+        val nextCont = LineBuffer.applySegmentPatch(
+            lines = docLines,
+            continuations = docContinuations,
+            startLine = patch.startLine,
+            removeCount = patch.oldLines.size,
+            insertLines = patch.newLines,
+            insertContinuations = patch.newContinuations,
+        )
+        refreshLineMetadata(nextCont, recomputeMaxLen = false)
+        val newMax = computeMaxSegmentLength(patch.newLines)
+        if (newMax > maxSegmentLen) maxSegmentLen = newMax
+        undoPatches.add(patch)
+        isDirty = true
+        selectAllActive = false
+        docVersion++
+        activateLine(patch.newLineIndex, patch.newCol, requestFocus = false)
+        if (findOpen) searchVersion++
     }
 
     fun recordRecent(uri: Uri, name: String, enc: EncodingOption, lb: LineBreakStyle, size: Long, line: Int) {
@@ -398,45 +734,88 @@ fun EditorApp(
     fun resetToEmpty() {
         fileUri = null
         fileName = "textEd"
-        editorValue = TextFieldValue("")
-        savedText = ""
-        rawBytes = null
+        docLines = arrayListOf("")
+        docContinuations = booleanArrayOf(false)
+        logicalLineNumbers = intArrayOf(1)
+        logicalLineCount = 1
+        maxSegmentLen = 0
+        docVersion++
+        activeLineIndex = 0
+        activeLineField = TextFieldValue("")
         encoding = EncodingOption.UTF_8
         lineBreak = LineBreakStyle.LF
         byteSize = 0L
         readOnly = false
+        isDirty = false
+        selectAllActive = false
         largeBannerDismissed = false
-        undoStack.clear()
-        redoStack.clear()
+        undoPatches.clear()
+        redoPatches.clear()
+        searchResult = null
+        scope.launch {
+            lazyListState.scrollToItem(0)
+            hScroll.scrollTo(0)
+        }
     }
 
-    fun loadUri(uri: Uri, name: String, openReadOnly: Boolean, initialLine: Int = 1) {
-        runCatching {
-            runCatching {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
-                )
+    fun loadUri(uri: Uri, name: String, openReadOnly: Boolean, initialLine: Int = 1, forcedEncoding: EncodingOption? = null) {
+        scope.launch {
+            isBusy = true
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    runCatching {
+                        context.contentResolver.takePersistableUriPermission(
+                            uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                        )
+                    }
+                    val (_, queriedSize) = queryMeta(uri)
+                    var readBytesCount = 0L
+                    val loaded = context.contentResolver.openInputStream(uri)?.use { raw ->
+                        val counting = CountingInputStream(raw)
+                        val doc = LineBuffer.readDocumentStream(counting, forcedEncoding)
+                        readBytesCount = counting.bytesRead
+                        doc
+                    } ?: error("Input stream unavailable")
+                    val numbers = LineBuffer.buildLogicalLineNumbers(loaded.isContinuation)
+                    val resolvedSize = if (queriedSize > 0L) queriedSize else readBytesCount
+                    Triple(loaded, numbers, resolvedSize)
+                }
             }
-            val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)
-            val detectedEncoding = TextDocumentEngine.detectEncoding(bytes)
-            val decoded = TextDocumentEngine.decodeBytes(bytes, detectedEncoding)
-            val targetOffset = TextDocumentEngine.lineToOffset(decoded, initialLine)
-            fileUri = uri
-            fileName = name
-            rawBytes = bytes
-            editorValue = TextFieldValue(decoded, selection = TextRange(targetOffset))
-            savedText = decoded
-            encoding = detectedEncoding
-            lineBreak = TextDocumentEngine.detectLineBreakStyle(decoded)
-            byteSize = bytes.size.toLong()
-            readOnly = openReadOnly
-            largeBannerDismissed = false
-            undoStack.clear()
-            redoStack.clear()
-            recordRecent(uri, name, detectedEncoding, lineBreak, byteSize, initialLine)
-        }.onFailure {
-            showError("Could not open file")
+            isBusy = false
+            result.onSuccess { (loaded, numbers, resolvedSize) ->
+                fileUri = uri
+                fileName = name
+                encoding = loaded.encoding
+                lineBreak = loaded.lineBreak
+                byteSize = resolvedSize
+                readOnly = openReadOnly
+                isDirty = false
+                selectAllActive = false
+                largeBannerDismissed = false
+                undoPatches.clear()
+                redoPatches.clear()
+                docLines = loaded.lines
+                docContinuations = loaded.isContinuation
+                logicalLineNumbers = numbers
+                logicalLineCount = loaded.logicalLineCount
+                maxSegmentLen = loaded.maxLineLength
+                docVersion++
+
+                val mappedIdx = if (initialLine <= 1) {
+                    0
+                } else {
+                    numbers.indexOfFirst { it == initialLine }.takeIf { it >= 0 }
+                        ?: (initialLine - 1).coerceIn(0, (loaded.lines.size - 1).coerceAtLeast(0))
+                }
+                activateLine(mappedIdx, 0, requestFocus = false)
+                lazyListState.scrollToItem(mappedIdx)
+                hScroll.scrollTo(0)
+                recordRecent(uri, name, loaded.encoding, loaded.lineBreak, resolvedSize, resolveLogicalLine(numbers, mappedIdx))
+                if (findOpen) searchVersion++
+            }.onFailure {
+                showError("Could not open file")
+            }
         }
     }
 
@@ -449,40 +828,62 @@ fun EditorApp(
         }
     }
 
-    fun writeSiblingBackupIfPossible(uri: Uri, name: String, previousBytes: ByteArray?) {
-        if (!preferences.autoBackup || !hasFullStorageAccess(context)) return
+    fun writeSiblingBackupIfPossibleSync(uri: Uri, name: String) {
+        if (!latestPreferences.autoBackup || !hasFullStorageAccess(context)) return
         val localFile = resolvePrimaryExternalFile(uri) ?: return
         val parent = localFile.parentFile ?: return
-        val bytesToBackup = previousBytes
-            ?: runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
-            ?: runCatching { if (localFile.exists()) localFile.readBytes() else null }.getOrNull()
-            ?: return
-        val backupName = TextDocumentEngine.getBackupFileName(localFile.name.ifEmpty { name })
-        runCatching {
-            File(parent, backupName).writeBytes(bytesToBackup)
+        val backupFile = File(parent, TextDocumentEngine.getBackupFileName(localFile.name.ifEmpty { name }))
+        val copied = runCatching {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                backupFile.outputStream().use { output ->
+                    input.copyTo(output, bufferSize = 64 * 1024)
+                }
+                true
+            } ?: false
+        }.getOrDefault(false)
+        if (!copied && localFile.exists()) {
+            runCatching {
+                localFile.inputStream().use { input ->
+                    backupFile.outputStream().use { output ->
+                        input.copyTo(output, bufferSize = 64 * 1024)
+                    }
+                }
+            }
         }
     }
 
-    fun writeToUri(uri: Uri, name: String): Boolean {
-        val previousBytes = rawBytes
-        val payload = TextDocumentEngine.encodeText(currentText, encoding, lineBreak)
-        return runCatching {
-            // Write sibling ~ backup BEFORE truncating/overwriting the target file.
-            writeSiblingBackupIfPossible(uri, name, previousBytes)
-            context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(payload) }
-                ?: error("Output stream unavailable")
-            rawBytes = payload
-            fileUri = uri
-            fileName = name
-            savedText = currentText
-            byteSize = payload.size.toLong()
-            recordRecent(uri, name, encoding, lineBreak, byteSize, cursorLine)
-            true
-        }.getOrElse {
-            showError("Could not save file")
-            false
+    fun writeToUri(uri: Uri, name: String, onSuccess: (() -> Unit)? = null) {
+        val linesSnapshot = ArrayList(docLines)
+        val contSnapshot = docContinuations.copyOf()
+        val enc = encoding
+        val lb = lineBreak
+        val savedLine = cursorLogicalLine
+        scope.launch {
+            isBusy = true
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    // Stream sibling ~ backup BEFORE truncating/overwriting the target file.
+                    writeSiblingBackupIfPossibleSync(uri, name)
+                    context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
+                        LineBuffer.writeDocumentStream(linesSnapshot, contSnapshot, enc, lb, out)
+                    } ?: error("Output stream unavailable")
+                }
+            }
+            isBusy = false
+            result.onSuccess { writtenBytes ->
+                fileUri = uri
+                fileName = name
+                byteSize = writtenBytes
+                isDirty = false
+                recordRecent(uri, name, enc, lb, writtenBytes, savedLine)
+                onSuccess?.invoke()
+            }.onFailure {
+                showError("Could not save file")
+            }
         }
     }
+
+    var pendingSaveCallback by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     val openLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) requestOpenUri(uri)
@@ -491,17 +892,22 @@ fun EditorApp(
     val saveAsLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
         if (uri != null) {
             val (name, _) = queryMeta(uri)
-            writeToUri(uri, name)
+            val cb = pendingSaveCallback
+            pendingSaveCallback = null
+            writeToUri(uri, name, onSuccess = cb)
+        } else {
+            pendingSaveCallback = null
         }
     }
 
-    fun saveCurrent(): Boolean {
+    fun saveCurrent(onSuccess: (() -> Unit)? = null) {
         val uri = fileUri
         if (uri == null) {
+            pendingSaveCallback = onSuccess
             saveAsLauncher.launch("untitled.txt")
-            return false
+            return
         }
-        return writeToUri(uri, fileName)
+        writeToUri(uri, fileName, onSuccess = onSuccess)
     }
 
     fun executeGuardAction(action: PendingGuardAction) {
@@ -523,31 +929,60 @@ fun EditorApp(
 
     fun copyTextToSystem(text: String) {
         if (text.isEmpty()) return
-        lastCopiedSnippet = text
-        recordClipboardHistory(text)
+        val safe = LineBuffer.safeSystemClipboardText(text)
+        lastCopiedSnippet = safe.text
+        recordClipboardHistory(safe.text)
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        cm?.setPrimaryClip(ClipData.newPlainText("textEd", text))
+        runCatching {
+            cm?.setPrimaryClip(ClipData.newPlainText("textEd", safe.text))
+        }
     }
 
     fun insertAtSelection(snippet: String) {
         if (readOnly) return
-        val start = editorValue.selection.min.coerceIn(0, currentText.length)
-        val end = editorValue.selection.max.coerceIn(start, currentText.length)
-        val nextText = currentText.replaceRange(start, end, snippet)
-        val cursor = start + snippet.length
-        pushEdit(TextFieldValue(nextText, selection = TextRange(cursor)))
+        if (selectAllActive) {
+            val oldLines = ArrayList(docLines)
+            val oldCont = docContinuations.copyOf()
+            val (inserted, insertedCont) = LineBuffer.splitNormalizedLines(snippet)
+            docLines = inserted
+            refreshLineMetadata(insertedCont, recomputeMaxLen = true)
+            byteSize = snippet.length.toLong()
+            pushPatch(
+                LineEditPatch(
+                    startLine = 0,
+                    oldLines = oldLines,
+                    oldContinuations = oldCont,
+                    newLines = ArrayList(inserted),
+                    newContinuations = insertedCont.copyOf(),
+                    oldLineIndex = 0,
+                    oldCol = 0,
+                    newLineIndex = inserted.lastIndex,
+                    newCol = inserted.last().length,
+                )
+            )
+            docVersion++
+            activateLine(inserted.lastIndex, inserted.last().length, requestFocus = true)
+            return
+        }
+        val sel = activeLineField.selection
+        val text = activeLineField.text
+        val start = sel.min.coerceIn(0, text.length)
+        val end = sel.max.coerceIn(start, text.length)
+        val nextText = text.replaceRange(start, end, snippet)
+        applyLineEdit(TextFieldValue(nextText, selection = TextRange(start + snippet.length)))
     }
 
     fun copySelection() {
-        val sel = editorValue.selection
+        if (selectAllActive) {
+            copyTextToSystem(LineBuffer.joinLines(docLines, docContinuations, lineBreak))
+            return
+        }
+        val sel = activeLineField.selection
+        val text = docLines.getOrElse(activeLineIndex) { "" }
         val selected = if (!sel.collapsed) {
-            currentText.substring(sel.min.coerceIn(0, currentText.length), sel.max.coerceIn(0, currentText.length))
+            text.substring(sel.min.coerceIn(0, text.length), sel.max.coerceIn(0, text.length))
         } else {
-            val lineStart = TextDocumentEngine.lineToOffset(currentText, cursorLine)
-            val lineEnd = TextDocumentEngine.lineToOffset(currentText, cursorLine + 1).let {
-                if (it > lineStart && currentText.getOrNull(it - 1) == '\n') it - 1 else it
-            }
-            currentText.substring(lineStart, lineEnd)
+            text
         }
         if (selected.isNotEmpty()) {
             copyTextToSystem(selected)
@@ -556,18 +991,47 @@ fun EditorApp(
 
     fun cutSelection() {
         if (readOnly) return
-        val sel = editorValue.selection
-        if (sel.collapsed) return
-        val selected = currentText.substring(sel.min, sel.max)
-        copyTextToSystem(selected)
-        val nextText = currentText.removeRange(sel.min, sel.max)
-        pushEdit(TextFieldValue(nextText, selection = TextRange(sel.min)))
+        if (selectAllActive) {
+            copyTextToSystem(LineBuffer.joinLines(docLines, docContinuations, lineBreak))
+            val oldLines = ArrayList(docLines)
+            val oldCont = docContinuations.copyOf()
+            docLines = arrayListOf("")
+            refreshLineMetadata(booleanArrayOf(false), recomputeMaxLen = true)
+            byteSize = 0L
+            pushPatch(
+                LineEditPatch(
+                    startLine = 0,
+                    oldLines = oldLines,
+                    oldContinuations = oldCont,
+                    newLines = listOf(""),
+                    newContinuations = booleanArrayOf(false),
+                    oldLineIndex = activeLineIndex,
+                    oldCol = 0,
+                    newLineIndex = 0,
+                    newCol = 0,
+                )
+            )
+            docVersion++
+            activateLine(0, 0, requestFocus = true)
+            return
+        }
+        val sel = activeLineField.selection
+        val text = activeLineField.text
+        if (!sel.collapsed) {
+            val s = sel.min.coerceIn(0, text.length)
+            val e = sel.max.coerceIn(s, text.length)
+            copyTextToSystem(text.substring(s, e))
+            applyLineEdit(TextFieldValue(text.removeRange(s, e), selection = TextRange(s)))
+        } else if (text.isNotEmpty()) {
+            copyTextToSystem(text)
+            applyLineEdit(TextFieldValue("", selection = TextRange(0)))
+        }
     }
 
     fun pasteAtCursor() {
         if (readOnly) return
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        val fromSystem = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+        val fromSystem = extractClipText(context, cm)
         val payload = fromSystem.ifEmpty { lastCopiedSnippet }
         if (payload.isEmpty()) return
         insertAtSelection(payload)
@@ -579,7 +1043,16 @@ fun EditorApp(
         val wrapped = ((targetIndex % matches.size) + matches.size) % matches.size
         activeMatchIndex = wrapped
         val match = matches[wrapped]
-        editorValue = editorValue.copy(selection = TextRange(match.start, match.end))
+        activateLine(match.lineIndex, match.startCol, requestFocus = false)
+        val lineText = docLines.getOrElse(match.lineIndex) { "" }
+        activeLineField = TextFieldValue(
+            lineText,
+            selection = TextRange(
+                match.startCol.coerceIn(0, lineText.length),
+                match.endCol.coerceIn(0, lineText.length),
+            ),
+        )
+        scope.launch { lazyListState.scrollToItem(match.lineIndex) }
     }
 
     LaunchedEffect(incomingUri) {
@@ -623,26 +1096,11 @@ fun EditorApp(
 
     val handleToolbarAction: (ToolbarActionId) -> Unit = { action ->
         when (action) {
-            ToolbarActionId.UNDO -> if (undoStack.isNotEmpty()) {
-                redoStack.add(editorValue)
-                editorValue = undoStack.removeAt(undoStack.lastIndex)
-            }
-            ToolbarActionId.REDO -> if (redoStack.isNotEmpty()) {
-                undoStack.add(editorValue)
-                editorValue = redoStack.removeAt(redoStack.lastIndex)
-            }
+            ToolbarActionId.UNDO -> undoEdit()
+            ToolbarActionId.REDO -> redoEdit()
             ToolbarActionId.TAB -> insertAtSelection(preferences.tabMode.text)
             ToolbarActionId.SELECT -> selectMode = !selectMode
-            ToolbarActionId.SELECT_ALL -> {
-                val isAll = editorValue.selection.start == 0 &&
-                    editorValue.selection.end == currentText.length &&
-                    currentText.isNotEmpty()
-                editorValue = if (isAll) {
-                    editorValue.copy(selection = TextRange(currentText.length))
-                } else {
-                    editorValue.copy(selection = TextRange(0, currentText.length))
-                }
-            }
+            ToolbarActionId.SELECT_ALL -> selectAllActive = !selectAllActive
             ToolbarActionId.FIND -> findOpen = !findOpen
             ToolbarActionId.CLIPBOARD -> scope.launch { drawerState.open() }
             ToolbarActionId.WRAP -> {
@@ -865,7 +1323,7 @@ fun EditorApp(
                                             leadingIcon = { Icon(AppIcons.SelectAll, contentDescription = null) },
                                             onClick = {
                                                 menuExpanded = false
-                                                editorValue = editorValue.copy(selection = TextRange(0, currentText.length))
+                                                selectAllActive = true
                                             },
                                         )
                                         DropdownMenuItem(
@@ -873,7 +1331,10 @@ fun EditorApp(
                                             leadingIcon = { Icon(AppIcons.Deselect, contentDescription = null) },
                                             onClick = {
                                                 menuExpanded = false
-                                                editorValue = editorValue.copy(selection = TextRange(editorValue.selection.end))
+                                                selectAllActive = false
+                                                activeLineField = activeLineField.copy(
+                                                    selection = TextRange(activeLineField.selection.end)
+                                                )
                                             },
                                         )
                                         DropdownMenuItem(
@@ -934,7 +1395,11 @@ fun EditorApp(
                     .imePadding()
                     .navigationBarsPadding(),
             ) {
-                if (!largeBannerDismissed && (isLargeFile || readOnly)) {
+                if (isBusy) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+
+                if (!largeBannerDismissed && (isWrapPaused || readOnly)) {
                     Surface(
                         color = if (readOnly) MaterialTheme.colorScheme.secondaryContainer
                         else MaterialTheme.colorScheme.tertiaryContainer,
@@ -946,8 +1411,11 @@ fun EditorApp(
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Text(
-                                text = if (isLargeFile) "Wrap & highlighting paused" else "Read only mode",
-                                style = MaterialTheme.typography.bodySmall,
+                                text = when {
+                                    readOnly -> "Read only mode"
+                                    else -> "Large file · Word wrap paused"
+                                },
+                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
                                 color = if (readOnly) MaterialTheme.colorScheme.onSecondaryContainer
                                 else MaterialTheme.colorScheme.onTertiaryContainer,
                                 modifier = Modifier.weight(1f),
@@ -990,30 +1458,84 @@ fun EditorApp(
                         onPrev = { jumpToMatch(activeMatchIndex - 1) },
                         onNext = { jumpToMatch(activeMatchIndex + 1) },
                         onReplaceOne = {
-                            if (!readOnly && searchResult != null && searchResult.matches.isNotEmpty()) {
-                                val idx = activeMatchIndex.coerceIn(0, searchResult.matches.lastIndex)
-                                val m = searchResult.matches[idx]
-                                val nextText = currentText.replaceRange(m.start, m.end, replaceQuery)
-                                pushEdit(
-                                    TextFieldValue(
-                                        nextText,
-                                        selection = TextRange(m.start, m.start + replaceQuery.length),
+                            val match = searchResult?.matches?.getOrNull(activeMatchIndex)
+                            if (!readOnly && match != null) {
+                                val line = docLines.getOrElse(match.lineIndex) { "" }
+                                val oldCont = docContinuations.getOrElse(match.lineIndex) { false }
+                                if (match.endCol <= line.length) {
+                                    val updated = line.replaceRange(match.startCol, match.endCol, replaceQuery)
+                                    val (inserted, insertedCont) = LineBuffer.splitNormalizedLines(updated)
+                                    if (insertedCont.isNotEmpty()) insertedCont[0] = oldCont
+                                    val nextCont = LineBuffer.applySegmentPatch(
+                                        lines = docLines,
+                                        continuations = docContinuations,
+                                        startLine = match.lineIndex,
+                                        removeCount = 1,
+                                        insertLines = inserted,
+                                        insertContinuations = insertedCont,
                                     )
-                                )
+                                    refreshLineMetadata(nextCont, recomputeMaxLen = false)
+                                    val insertedMax = computeMaxSegmentLength(inserted)
+                                    if (insertedMax > maxSegmentLen) maxSegmentLen = insertedMax
+                                    byteSize = (byteSize + (replaceQuery.length - (match.endCol - match.startCol))).coerceAtLeast(0L)
+                                    pushPatch(
+                                        LineEditPatch(
+                                            startLine = match.lineIndex,
+                                            oldLines = listOf(line),
+                                            oldContinuations = booleanArrayOf(oldCont),
+                                            newLines = inserted,
+                                            newContinuations = insertedCont,
+                                            oldLineIndex = match.lineIndex,
+                                            oldCol = match.startCol,
+                                            newLineIndex = match.lineIndex,
+                                            newCol = (match.startCol + replaceQuery.length).coerceAtMost(inserted.first().length),
+                                        )
+                                    )
+                                    docVersion++
+                                    activateLine(
+                                        match.lineIndex,
+                                        (match.startCol + replaceQuery.length).coerceAtMost(inserted.first().length),
+                                        requestFocus = false,
+                                    )
+                                }
                             }
                         },
                         onReplaceAll = {
                             if (!readOnly && findQuery.isNotEmpty()) {
-                                val (replaced, count) = TextDocumentEngine.replaceAllSinglePass(
-                                    source = currentText,
-                                    query = findQuery,
-                                    replacement = replaceQuery,
-                                    ignoreCase = !caseSensitive,
-                                    wholeWord = wholeWord,
-                                    useRegex = useRegex,
-                                )
-                                if (count > 0) {
-                                    pushEdit(TextFieldValue(replaced, selection = TextRange(0)))
+                                val snapshot = ArrayList(docLines)
+                                val contSnapshot = docContinuations.copyOf()
+                                scope.launch {
+                                    isBusy = true
+                                    val (replaced, count) = withContext(Dispatchers.Default) {
+                                        LineBuffer.replaceAll(
+                                            snapshot,
+                                            findQuery,
+                                            replaceQuery,
+                                            caseSensitive,
+                                            wholeWord,
+                                            useRegex,
+                                        )
+                                    }
+                                    isBusy = false
+                                    if (count > 0) {
+                                        docLines = replaced
+                                        maxSegmentLen = computeMaxSegmentLength(replaced)
+                                        pushPatch(
+                                            LineEditPatch(
+                                                startLine = 0,
+                                                oldLines = snapshot,
+                                                oldContinuations = contSnapshot,
+                                                newLines = ArrayList(replaced),
+                                                newContinuations = contSnapshot.copyOf(),
+                                                oldLineIndex = activeLineIndex,
+                                                oldCol = 0,
+                                                newLineIndex = activeLineIndex.coerceIn(0, replaced.lastIndex),
+                                                newCol = 0,
+                                            )
+                                        )
+                                        docVersion++
+                                        activateLine(activeLineIndex, 0, requestFocus = false)
+                                    }
                                 }
                             }
                         },
@@ -1024,9 +1546,7 @@ fun EditorApp(
                     )
                 }
 
-                val effectiveWrap = preferences.wordWrap && !isLargeFile
-                val vScroll = rememberScrollState()
-                val hScroll = rememberScrollState()
+                val effectiveWrap = preferences.wordWrap && !isWrapPaused
                 val textStyle = TextStyle(
                     color = viewportFg,
                     fontFamily = editorFontFamily,
@@ -1034,11 +1554,20 @@ fun EditorApp(
                     lineHeight = (preferences.fontSizeSp * preferences.lineHeight).sp,
                 )
                 val gutterFontSizeSp = (preferences.fontSizeSp - 2).coerceAtLeast(10)
-                val gutterDigits = lineCount.toString().length.coerceAtLeast(2)
+                val gutterDigits = logicalLineCount.toString().length.coerceAtLeast(2)
                 val gutterWidthDp = (gutterDigits * gutterFontSizeSp * 0.65f + 10f).dp
+                val gutterTotalDp = if (preferences.showLineNumbers) gutterWidthDp + 1.dp else 0.dp
+                val activeRowBg = selectionAccent.copy(alpha = 0.08f)
+                val selectAllBg = selectionAccent.copy(alpha = 0.24f)
+                val emptyTapInteraction = remember { MutableInteractionSource() }
+                val currentDocVersion = docVersion
+                val currentLineCount = currentDocVersion.let { docLines.size }
 
-                // Keep Floating toolbar strictly inside the viewport box ABOVE the status bar
-                // so the bottom file info line is NEVER covered.
+                // Virtualized LazyColumn viewport:
+                // - When word wrap is OFF, ONE outer horizontalScroll wraps the single LazyColumn
+                //   with a finite computed width, and each row's gutter stays pinned on the GPU via
+                //   graphicsLayer { translationX = hScroll.value.toFloat() }.
+                //   Never put a shared horizontalScroll inside individual LazyColumn rows.
                 CompositionLocalProvider(LocalTextSelectionColors provides selectionColors) {
                     BoxWithConstraints(
                         modifier = Modifier
@@ -1046,75 +1575,182 @@ fun EditorApp(
                             .fillMaxWidth()
                             .background(viewportBg),
                     ) {
+                        val minViewportWidth = maxWidth
                         val minViewportHeight = maxHeight
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .verticalScroll(vScroll)
-                                .heightIn(min = minViewportHeight)
-                                .padding(
-                                    top = 6.dp,
-                                    bottom = if (preferences.toolbarMode == ToolbarMode.FLOATING) 76.dp else 16.dp,
-                                ),
-                        ) {
-                            if (preferences.showLineNumbers) {
-                                val gutterText = remember(lineCount) {
-                                    (1..lineCount).joinToString("\n")
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .width(gutterWidthDp)
-                                        .padding(start = 4.dp, end = 6.dp),
-                                    contentAlignment = Alignment.TopEnd,
-                                ) {
-                                    Text(
-                                        text = gutterText,
-                                        style = textStyle.copy(
-                                            fontSize = gutterFontSizeSp.sp,
-                                            fontFamily = FontFamily.Monospace,
-                                            color = viewportFg.copy(alpha = 0.45f),
-                                            textAlign = TextAlign.End,
-                                        ),
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .width(1.dp)
-                                        .heightIn(min = minViewportHeight)
-                                        .background(viewportFg.copy(alpha = 0.08f)),
-                                )
-                            }
+                        val estimatedTextWidthDp = (
+                            maxSegmentLen.coerceAtMost(LineBuffer.MAX_SEGMENT_CHARS) *
+                                preferences.fontSizeSp * 0.65f + 48f
+                            ).dp
+                        val contentWidthDp = maxOf(minViewportWidth, gutterTotalDp + estimatedTextWidthDp)
 
-                            BasicTextField(
-                                value = editorValue,
-                                onValueChange = { next ->
-                                    if (!readOnly) pushEdit(next)
-                                    else editorValue = editorValue.copy(selection = next.selection)
-                                },
-                                readOnly = readOnly,
-                                textStyle = textStyle,
-                                cursorBrush = SolidColor(selectionAccent),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = (minViewportHeight - 24.dp).coerceAtLeast(120.dp))
-                                    .let { if (effectiveWrap) it else it.horizontalScroll(hScroll) }
-                                    .padding(
-                                        start = if (preferences.showLineNumbers) 6.dp else 12.dp,
-                                        end = 12.dp,
-                                    ),
-                                decorationBox = { inner ->
-                                    Box {
-                                        if (currentText.isEmpty()) {
+                        val listContent: @Composable (Modifier) -> Unit = { listMod ->
+                            LazyColumn(
+                                state = lazyListState,
+                                contentPadding = PaddingValues(
+                                    top = 6.dp,
+                                    bottom = if (preferences.toolbarMode == ToolbarMode.FLOATING) 82.dp else 20.dp,
+                                ),
+                                modifier = listMod,
+                            ) {
+                                items(count = currentLineCount, key = { it }) { idx ->
+                                    val line = currentDocVersion.let { docLines.getOrElse(idx) { "" } }
+                                    val logicalNum = currentDocVersion.let {
+                                        logicalLineNumbers.getOrElse(idx) { idx + 1 }
+                                    }
+                                    val isActive = idx == activeLineIndex
+                                    val rowBg = when {
+                                        selectAllActive -> selectAllBg
+                                        isActive -> activeRowBg
+                                        else -> viewportBg
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .background(rowBg)
+                                            .clickable(
+                                                interactionSource = remember { MutableInteractionSource() },
+                                                indication = null,
+                                            ) {
+                                                activateLine(idx, line.length, requestFocus = !readOnly)
+                                            },
+                                        verticalAlignment = Alignment.Top,
+                                    ) {
+                                        if (preferences.showLineNumbers) {
+                                            Row(
+                                                modifier = if (effectiveWrap) {
+                                                    Modifier.background(rowBg)
+                                                } else {
+                                                    Modifier
+                                                        .zIndex(2f)
+                                                        .graphicsLayer { translationX = hScroll.value.toFloat() }
+                                                        .background(rowBg)
+                                                },
+                                                verticalAlignment = Alignment.Top,
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .width(gutterWidthDp)
+                                                        .padding(start = 4.dp, end = 6.dp),
+                                                    contentAlignment = Alignment.TopEnd,
+                                                ) {
+                                                    Text(
+                                                        text = if (logicalNum == 0) "↪" else logicalNum.toString(),
+                                                        style = textStyle.copy(
+                                                            fontSize = gutterFontSizeSp.sp,
+                                                            fontFamily = FontFamily.Monospace,
+                                                            color = viewportFg.copy(
+                                                                alpha = when {
+                                                                    logicalNum == 0 -> 0.28f
+                                                                    isActive -> 0.78f
+                                                                    else -> 0.45f
+                                                                }
+                                                            ),
+                                                            textAlign = TextAlign.End,
+                                                        ),
+                                                        maxLines = 1,
+                                                        softWrap = false,
+                                                    )
+                                                }
+                                                Box(
+                                                    modifier = Modifier
+                                                        .width(1.dp)
+                                                        .height((preferences.fontSizeSp * preferences.lineHeight).dp)
+                                                        .background(viewportFg.copy(alpha = 0.08f)),
+                                                )
+                                            }
+                                        }
+
+                                        val contentMod = Modifier
+                                            .weight(1f)
+                                            .padding(
+                                                start = if (preferences.showLineNumbers) 6.dp else 12.dp,
+                                                end = 12.dp,
+                                            )
+
+                                        if (isActive && !readOnly) {
+                                            BasicTextField(
+                                                value = activeLineField,
+                                                onValueChange = { next -> applyLineEdit(next) },
+                                                textStyle = textStyle,
+                                                cursorBrush = SolidColor(selectionAccent),
+                                                singleLine = !effectiveWrap,
+                                                modifier = contentMod
+                                                    .focusRequester(activeFocusRequester)
+                                                    .onPreviewKeyEvent { ev ->
+                                                        if (
+                                                            ev.type == KeyEventType.KeyDown &&
+                                                            ev.key == Key.Backspace &&
+                                                            activeLineField.selection.collapsed &&
+                                                            activeLineField.selection.start == 0 &&
+                                                            activeLineIndex > 0
+                                                        ) {
+                                                            mergeCurrentLineUp()
+                                                            true
+                                                        } else {
+                                                            false
+                                                        }
+                                                    },
+                                                decorationBox = { inner ->
+                                                    Box {
+                                                        if (currentLineCount == 1 && activeLineField.text.isEmpty()) {
+                                                            Text(
+                                                                text = "Tap to start typing…",
+                                                                style = textStyle.copy(color = viewportFg.copy(alpha = 0.38f)),
+                                                            )
+                                                        }
+                                                        inner()
+                                                    }
+                                                },
+                                            )
+                                        } else {
                                             Text(
-                                                text = "Tap to start typing…",
-                                                style = textStyle.copy(color = viewportFg.copy(alpha = 0.38f)),
+                                                text = line.ifEmpty { " " },
+                                                style = textStyle,
+                                                softWrap = effectiveWrap,
+                                                maxLines = if (effectiveWrap) Int.MAX_VALUE else 1,
+                                                overflow = TextOverflow.Clip,
+                                                modifier = contentMod,
                                             )
                                         }
-                                        inner()
                                     }
-                                },
-                            )
+                                }
+
+                                // Generous empty tap area below the last line so blank/short pages start editing immediately.
+                                item(key = "__bottom_tap__") {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height((minViewportHeight * 0.55f).coerceAtLeast(160.dp))
+                                            .clickable(
+                                                interactionSource = emptyTapInteraction,
+                                                indication = null,
+                                            ) {
+                                                val last = (docLines.size - 1).coerceAtLeast(0)
+                                                activateLine(
+                                                    last,
+                                                    docLines.getOrElse(last) { "" }.length,
+                                                    requestFocus = !readOnly,
+                                                )
+                                            },
+                                    )
+                                }
+                            }
+                        }
+
+                        if (effectiveWrap) {
+                            listContent(Modifier.fillMaxSize())
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .horizontalScroll(hScroll),
+                            ) {
+                                listContent(
+                                    Modifier
+                                        .width(contentWidthDp)
+                                        .height(minViewportHeight)
+                                )
+                            }
                         }
 
                         if (preferences.toolbarMode == ToolbarMode.FLOATING) {
@@ -1129,8 +1765,8 @@ fun EditorApp(
                                 DynamicEditorToolbar(
                                     order = preferences.toolbarOrder,
                                     enabled = preferences.enabledToolbarActions,
-                                    canUndo = undoStack.isNotEmpty(),
-                                    canRedo = redoStack.isNotEmpty(),
+                                    canUndo = undoPatches.isNotEmpty(),
+                                    canRedo = redoPatches.isNotEmpty(),
                                     tabLabel = preferences.tabMode.shortLabel,
                                     selectMode = selectMode,
                                     wordWrap = preferences.wordWrap,
@@ -1148,36 +1784,36 @@ fun EditorApp(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = "Ln $cursorLine, Col $cursorCol",
-                            style = MaterialTheme.typography.labelSmall,
+                            text = "Ln $cursorLogicalLine, Col $cursorCol",
+                            fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.clickable { showGoToLine = true },
                         )
-                        Text("·", style = MaterialTheme.typography.labelSmall)
+                        Text("·", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(
-                            text = TextDocumentEngine.formatBytes(byteSize),
-                            style = MaterialTheme.typography.labelSmall,
+                            text = if (selectAllActive) "All selected" else TextDocumentEngine.formatBytes(byteSize),
+                            fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
                             text = encoding.label,
-                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.clickable { showEncoding = true },
                         )
-                        Text("·", style = MaterialTheme.typography.labelSmall)
+                        Text("·", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(
                             text = lineBreak.label,
-                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.clickable { showLineBreak = true },
@@ -1189,8 +1825,8 @@ fun EditorApp(
                     DynamicEditorToolbar(
                         order = preferences.toolbarOrder,
                         enabled = preferences.enabledToolbarActions,
-                        canUndo = undoStack.isNotEmpty(),
-                        canRedo = redoStack.isNotEmpty(),
+                        canUndo = undoPatches.isNotEmpty(),
+                        canRedo = redoPatches.isNotEmpty(),
                         tabLabel = preferences.tabMode.shortLabel,
                         selectMode = selectMode,
                         wordWrap = preferences.wordWrap,
@@ -1254,9 +1890,9 @@ fun EditorApp(
             fileName = if (isUntitled) "textEd (unsaved)" else fileName,
             uriLabel = fileUri?.toString() ?: "Not saved yet",
             byteSize = byteSize,
-            lineCount = lineCount,
-            wordCount = wordCount,
-            charCount = currentText.length,
+            lineCount = logicalLineCount,
+            wordCount = propWordCount.toInt(),
+            charCount = propCharCount.toInt(),
             encoding = encoding,
             lineBreak = lineBreak,
             onDismiss = { showProperties = false },
@@ -1268,11 +1904,9 @@ fun EditorApp(
             current = encoding,
             onSelect = { nextEnc, reopen ->
                 encoding = nextEnc
-                val bytes = rawBytes
-                if (reopen && bytes != null) {
-                    val decoded = TextDocumentEngine.decodeBytes(bytes, nextEnc)
-                    editorValue = TextFieldValue(decoded)
-                    savedText = decoded
+                val uri = fileUri
+                if (reopen && uri != null) {
+                    loadUri(uri, fileName, openReadOnly = readOnly, initialLine = cursorLogicalLine, forcedEncoding = nextEnc)
                 }
             },
             onDismiss = { showEncoding = false },
@@ -1289,11 +1923,14 @@ fun EditorApp(
 
     if (showGoToLine) {
         GoToLineDialog(
-            maxLine = lineCount,
-            currentLine = cursorLine,
+            maxLine = logicalLineCount,
+            currentLine = cursorLogicalLine,
             onJump = { line ->
-                val offset = TextDocumentEngine.lineToOffset(currentText, line)
-                editorValue = editorValue.copy(selection = TextRange(offset))
+                val targetLine = line.coerceIn(1, logicalLineCount)
+                val idx = logicalLineNumbers.indexOfFirst { it == targetLine }.takeIf { it >= 0 }
+                    ?: (targetLine - 1).coerceIn(0, (docLines.size - 1).coerceAtLeast(0))
+                activateLine(idx, 0, requestFocus = false)
+                scope.launch { lazyListState.scrollToItem(idx) }
             },
             onDismiss = { showGoToLine = false },
         )
@@ -1334,9 +1971,8 @@ fun EditorApp(
             fileName = if (isUntitled) "textEd" else fileName,
             quitting = action is PendingGuardAction.QuitApp,
             onSaveAndContinue = {
-                val saved = saveCurrent()
                 pendingGuardAction = null
-                if (saved) executeGuardAction(action)
+                saveCurrent(onSuccess = { executeGuardAction(action) })
             },
             onDiscardAndContinue = {
                 pendingGuardAction = null
@@ -1376,61 +2012,67 @@ private fun FindReplaceBar(
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 OutlinedTextField(
                     value = findQuery,
                     onValueChange = onFindQueryChange,
-                    placeholder = { Text("Find") },
+                    placeholder = { Text("Search") },
                     singleLine = true,
-                    isError = error != null,
-                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.weight(1f),
                 )
-                IconButton(onClick = onPrev, enabled = matchCount > 0) {
-                    Icon(AppIcons.KeyboardArrowUp, contentDescription = "Previous match")
-                }
-                IconButton(onClick = onNext, enabled = matchCount > 0) {
-                    Icon(AppIcons.KeyboardArrowDown, contentDescription = "Next match")
-                }
-                IconButton(onClick = onToggleReplace) {
-                    Icon(AppIcons.FindReplace, contentDescription = "Toggle replace")
-                }
-                IconButton(onClick = onClose) {
-                    Icon(AppIcons.Close, contentDescription = "Close find")
-                }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(onClick = onToggleCase) {
-                        Text("Aa", fontWeight = if (caseSensitive) FontWeight.Bold else FontWeight.Normal)
-                    }
-                    TextButton(onClick = onToggleWholeWord) {
-                        Text("ab", fontWeight = if (wholeWord) FontWeight.Bold else FontWeight.Normal)
-                    }
-                    TextButton(onClick = onToggleRegex) {
-                        Text(".*", fontWeight = if (useRegex) FontWeight.Bold else FontWeight.Normal)
-                    }
-                }
-                val statusLabel = when {
-                    error != null -> error
-                    findQuery.isEmpty() -> ""
-                    matchCount == 0 -> "No matches"
-                    else -> "${activeMatchIndex.coerceIn(0, matchCount - 1) + 1} / $matchCount"
-                }
                 Text(
-                    text = statusLabel,
-                    style = MaterialTheme.typography.labelSmall,
+                    text = if (error != null) "Err" else if (matchCount == 0) "0/0" else "${activeMatchIndex + 1}/$matchCount",
+                    fontSize = 12.sp,
                     color = if (error != null) MaterialTheme.colorScheme.error
                     else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                IconButton(onClick = onPrev, enabled = matchCount > 0, modifier = Modifier.size(34.dp)) {
+                    Icon(AppIcons.KeyboardArrowUp, contentDescription = "Previous match")
+                }
+                IconButton(onClick = onNext, enabled = matchCount > 0, modifier = Modifier.size(34.dp)) {
+                    Icon(AppIcons.KeyboardArrowDown, contentDescription = "Next match")
+                }
+                IconButton(onClick = onToggleReplace, modifier = Modifier.size(34.dp)) {
+                    Icon(AppIcons.FindReplace, contentDescription = "Toggle replace")
+                }
+                IconButton(onClick = onClose, modifier = Modifier.size(34.dp)) {
+                    Icon(AppIcons.Close, contentDescription = "Close search")
+                }
             }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                TextButton(onClick = onToggleCase) {
+                    Text(
+                        text = "Aa",
+                        fontWeight = if (caseSensitive) FontWeight.Bold else FontWeight.Normal,
+                        color = if (caseSensitive) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                TextButton(onClick = onToggleWholeWord) {
+                    Text(
+                        text = "Word",
+                        fontWeight = if (wholeWord) FontWeight.Bold else FontWeight.Normal,
+                        color = if (wholeWord) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                TextButton(onClick = onToggleRegex) {
+                    Text(
+                        text = ".*",
+                        fontWeight = if (useRegex) FontWeight.Bold else FontWeight.Normal,
+                        color = if (useRegex) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
             if (replaceOpen) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1441,7 +2083,7 @@ private fun FindReplaceBar(
                         onValueChange = onReplaceQueryChange,
                         placeholder = { Text("Replace") },
                         singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
+                        enabled = !readOnly,
                         modifier = Modifier.weight(1f),
                     )
                     TextButton(onClick = onReplaceOne, enabled = !readOnly && matchCount > 0) {
@@ -1502,7 +2144,6 @@ private fun DynamicEditorToolbar(
                     Text(tabLabel, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 }
             } else {
-                // 48dp minimum M3 touch target + 24dp icon (+20% over 20dp).
                 IconButton(
                     onClick = { onAction(action) },
                     enabled = isEnabled,
