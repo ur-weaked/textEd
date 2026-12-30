@@ -1,6 +1,7 @@
 package wkd.texted.app.ui
 
 import android.Manifest
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -9,8 +10,10 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.provider.Settings
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -61,10 +64,12 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -107,6 +112,7 @@ private enum class MenuView {
 private sealed class PendingGuardAction {
     data object NewFile : PendingGuardAction()
     data object OpenPicker : PendingGuardAction()
+    data object QuitApp : PendingGuardAction()
     data class OpenRecent(val entry: RecentFileEntry) : PendingGuardAction()
 }
 
@@ -133,11 +139,18 @@ private fun hasFullStorageAccess(context: Context): Boolean =
 
 private fun resolvePrimaryExternalFile(uri: Uri): File? {
     if (uri.scheme == "file") return uri.path?.let { File(it) }
-    if (uri.authority == "com.android.externalstorage.documents") {
-        val docId = uri.lastPathSegment ?: return null
-        if (docId.startsWith("primary:")) {
-            val rel = docId.removePrefix("primary:")
-            return File(Environment.getExternalStorageDirectory(), rel)
+    val authority = uri.authority ?: return null
+    if (authority == "com.android.externalstorage.documents") {
+        val docId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull() ?: return null
+        val parts = docId.split(":", limit = 2)
+        if (parts.size == 2 && parts[0].equals("primary", ignoreCase = true)) {
+            return File(Environment.getExternalStorageDirectory(), parts[1])
+        }
+    }
+    if (authority == "com.android.providers.downloads.documents") {
+        val docId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull() ?: return null
+        if (docId.startsWith("raw:")) {
+            return File(docId.removePrefix("raw:"))
         }
     }
     return null
@@ -179,6 +192,8 @@ fun EditorApp(
         )
     }
     var lastCopiedSnippet by remember { mutableStateOf("") }
+    var lastRecordedClip by remember { mutableStateOf("") }
+    var lastRecordedAtMs by remember { mutableLongStateOf(0L) }
 
     val undoStack = remember { mutableStateListOf<TextFieldValue>() }
     val redoStack = remember { mutableStateListOf<TextFieldValue>() }
@@ -213,6 +228,8 @@ fun EditorApp(
     var pendingLargeFile by remember { mutableStateOf<PendingLargeFile?>(null) }
     var pendingGuardAction by remember { mutableStateOf<PendingGuardAction?>(null) }
 
+    val latestPreferences by rememberUpdatedState(preferences)
+
     val legacyPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
@@ -238,6 +255,44 @@ fun EditorApp(
                     Manifest.permission.WRITE_EXTERNAL_STORAGE,
                 )
             )
+        }
+    }
+
+    fun recordClipboardHistory(snippet: String) {
+        if (!latestPreferences.saveClipboardHistory || snippet.isEmpty()) return
+        val now = System.currentTimeMillis()
+        if (snippet == lastRecordedClip && now - lastRecordedAtMs < 300L) return
+        lastRecordedClip = snippet
+        lastRecordedAtMs = now
+        val updated = TextDocumentEngine.upsertClipboardItem(
+            existing = clipboardItems.toList(),
+            rawText = snippet,
+            id = now.toString(),
+            createdAt = "Just now",
+        )
+        clipboardItems.clear()
+        clipboardItems.addAll(updated)
+        store.savePinnedClipboard(updated)
+    }
+
+    // Listen to Android system clipboard changes while textEd is active and history is ON,
+    // so native text-selection Copy/Cut popups also auto-save into Clipboard.
+    DisposableEffect(preferences.saveClipboardHistory) {
+        if (!preferences.saveClipboardHistory) {
+            onDispose {}
+        } else {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            val listener = ClipboardManager.OnPrimaryClipChangedListener {
+                val clipText = runCatching {
+                    cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                }.getOrDefault("")
+                if (clipText.isNotEmpty()) {
+                    lastCopiedSnippet = clipText
+                    recordClipboardHistory(clipText)
+                }
+            }
+            cm?.addPrimaryClipChangedListener(listener)
+            onDispose { cm?.removePrimaryClipChangedListener(listener) }
         }
     }
 
@@ -271,6 +326,23 @@ fun EditorApp(
     val searchResult = remember(findOpen, currentText, findQuery, caseSensitive, wholeWord, useRegex) {
         if (!findOpen || findQuery.isEmpty()) null
         else TextDocumentEngine.findMatches(currentText, findQuery, caseSensitive, wholeWord, useRegex)
+    }
+
+    // Standard Back-button handling: close overlays first, then prompt Save/Discard/Cancel if dirty.
+    BackHandler(enabled = drawerState.isOpen || menuExpanded || findOpen || showPreferences || isDirty) {
+        when {
+            drawerState.isOpen -> scope.launch { drawerState.close() }
+            menuExpanded -> {
+                menuExpanded = false
+                menuView = MenuView.ROOT
+            }
+            findOpen -> {
+                findOpen = false
+                replaceOpen = false
+            }
+            showPreferences -> showPreferences = false
+            isDirty -> pendingGuardAction = PendingGuardAction.QuitApp
+        }
     }
 
     fun showError(msg: String) {
@@ -378,13 +450,16 @@ fun EditorApp(
     }
 
     fun writeSiblingBackupIfPossible(uri: Uri, name: String, previousBytes: ByteArray?) {
-        if (!preferences.autoBackup || !hasStoragePermission || previousBytes == null) return
+        if (!preferences.autoBackup || !hasFullStorageAccess(context)) return
         val localFile = resolvePrimaryExternalFile(uri) ?: return
         val parent = localFile.parentFile ?: return
-        if (!parent.canWrite()) return
+        val bytesToBackup = previousBytes
+            ?: runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+            ?: runCatching { if (localFile.exists()) localFile.readBytes() else null }.getOrNull()
+            ?: return
         val backupName = TextDocumentEngine.getBackupFileName(localFile.name.ifEmpty { name })
         runCatching {
-            File(parent, backupName).writeBytes(previousBytes)
+            File(parent, backupName).writeBytes(bytesToBackup)
         }
     }
 
@@ -392,6 +467,7 @@ fun EditorApp(
         val previousBytes = rawBytes
         val payload = TextDocumentEngine.encodeText(currentText, encoding, lineBreak)
         return runCatching {
+            // Write sibling ~ backup BEFORE truncating/overwriting the target file.
             writeSiblingBackupIfPossible(uri, name, previousBytes)
             context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(payload) }
                 ?: error("Output stream unavailable")
@@ -434,6 +510,7 @@ fun EditorApp(
             PendingGuardAction.OpenPicker -> openLauncher.launch(
                 arrayOf("text/*", "application/json", "application/xml", "application/javascript")
             )
+            PendingGuardAction.QuitApp -> (context as? Activity)?.finish()
             is PendingGuardAction.OpenRecent -> {
                 requestOpenUri(Uri.parse(action.entry.uriString), initialLine = action.entry.lastLine)
             }
@@ -444,25 +521,12 @@ fun EditorApp(
         if (isDirty) pendingGuardAction = action else executeGuardAction(action)
     }
 
-    fun recordClipboardHistory(snippet: String) {
-        if (!preferences.saveClipboardHistory || snippet.isEmpty()) return
-        val updated = TextDocumentEngine.upsertClipboardItem(
-            existing = clipboardItems.toList(),
-            rawText = snippet,
-            id = System.currentTimeMillis().toString(),
-            createdAt = "Just now",
-        )
-        clipboardItems.clear()
-        clipboardItems.addAll(updated)
-        store.savePinnedClipboard(updated)
-    }
-
     fun copyTextToSystem(text: String) {
         if (text.isEmpty()) return
         lastCopiedSnippet = text
+        recordClipboardHistory(text)
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         cm?.setPrimaryClip(ClipData.newPlainText("textEd", text))
-        recordClipboardHistory(text)
     }
 
     fun insertAtSelection(snippet: String) {
@@ -555,6 +619,44 @@ fun EditorApp(
         ViewportFont.SANS -> FontFamily.SansSerif
         ViewportFont.MONO -> FontFamily.Monospace
         ViewportFont.SERIF -> FontFamily.Serif
+    }
+
+    val handleToolbarAction: (ToolbarActionId) -> Unit = { action ->
+        when (action) {
+            ToolbarActionId.UNDO -> if (undoStack.isNotEmpty()) {
+                redoStack.add(editorValue)
+                editorValue = undoStack.removeAt(undoStack.lastIndex)
+            }
+            ToolbarActionId.REDO -> if (redoStack.isNotEmpty()) {
+                undoStack.add(editorValue)
+                editorValue = redoStack.removeAt(redoStack.lastIndex)
+            }
+            ToolbarActionId.TAB -> insertAtSelection(preferences.tabMode.text)
+            ToolbarActionId.SELECT -> selectMode = !selectMode
+            ToolbarActionId.SELECT_ALL -> {
+                val isAll = editorValue.selection.start == 0 &&
+                    editorValue.selection.end == currentText.length &&
+                    currentText.isNotEmpty()
+                editorValue = if (isAll) {
+                    editorValue.copy(selection = TextRange(currentText.length))
+                } else {
+                    editorValue.copy(selection = TextRange(0, currentText.length))
+                }
+            }
+            ToolbarActionId.FIND -> findOpen = !findOpen
+            ToolbarActionId.CLIPBOARD -> scope.launch { drawerState.open() }
+            ToolbarActionId.WRAP -> {
+                onUpdatePreferences(preferences.copy(wordWrap = !preferences.wordWrap))
+            }
+            ToolbarActionId.CUT -> cutSelection()
+            ToolbarActionId.COPY -> copySelection()
+            ToolbarActionId.PASTE -> pasteAtCursor()
+            ToolbarActionId.SAVE -> saveCurrent()
+            ToolbarActionId.COLLAPSE -> {
+                lastVisibleToolbarMode = preferences.toolbarMode
+                onUpdatePreferences(preferences.copy(toolbarMode = ToolbarMode.HIDDEN))
+            }
+        }
     }
 
     ModalNavigationDrawer(
@@ -825,351 +927,276 @@ fun EditorApp(
                 )
             },
         ) { innerPadding ->
-            Box(
+            Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
                     .imePadding()
                     .navigationBarsPadding(),
             ) {
-                Column(modifier = Modifier.fillMaxSize()) {
-                    if (!largeBannerDismissed && (isLargeFile || readOnly)) {
-                        Surface(
-                            color = if (readOnly) MaterialTheme.colorScheme.secondaryContainer
-                            else MaterialTheme.colorScheme.tertiaryContainer,
-                            modifier = Modifier.fillMaxWidth(),
+                if (!largeBannerDismissed && (isLargeFile || readOnly)) {
+                    Surface(
+                        color = if (readOnly) MaterialTheme.colorScheme.secondaryContainer
+                        else MaterialTheme.colorScheme.tertiaryContainer,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                            Text(
+                                text = if (isLargeFile) "Wrap & highlighting paused" else "Read only mode",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (readOnly) MaterialTheme.colorScheme.onSecondaryContainer
+                                else MaterialTheme.colorScheme.onTertiaryContainer,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IconButton(
+                                onClick = { largeBannerDismissed = true },
+                                modifier = Modifier.size(28.dp),
                             ) {
-                                Text(
-                                    text = if (isLargeFile) "Wrap & highlighting paused" else "Read only mode",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = if (readOnly) MaterialTheme.colorScheme.onSecondaryContainer
-                                    else MaterialTheme.colorScheme.onTertiaryContainer,
-                                    modifier = Modifier.weight(1f),
+                                Icon(
+                                    AppIcons.Close,
+                                    contentDescription = "Dismiss notice",
+                                    modifier = Modifier.size(16.dp),
                                 )
-                                IconButton(
-                                    onClick = { largeBannerDismissed = true },
-                                    modifier = Modifier.size(28.dp),
-                                ) {
-                                    Icon(
-                                        AppIcons.Close,
-                                        contentDescription = "Dismiss notice",
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                }
                             }
                         }
                     }
+                }
 
-                    if (findOpen) {
-                        FindReplaceBar(
-                            findQuery = findQuery,
-                            replaceQuery = replaceQuery,
-                            replaceOpen = replaceOpen,
-                            caseSensitive = caseSensitive,
-                            wholeWord = wholeWord,
-                            useRegex = useRegex,
-                            matchCount = searchResult?.matches?.size ?: 0,
-                            activeMatchIndex = activeMatchIndex,
-                            error = searchResult?.error,
-                            readOnly = readOnly,
-                            onFindQueryChange = {
-                                findQuery = it
-                                activeMatchIndex = 0
-                            },
-                            onReplaceQueryChange = { replaceQuery = it },
-                            onToggleReplace = { replaceOpen = !replaceOpen },
-                            onToggleCase = { caseSensitive = !caseSensitive },
-                            onToggleWholeWord = { wholeWord = !wholeWord },
-                            onToggleRegex = { useRegex = !useRegex },
-                            onPrev = { jumpToMatch(activeMatchIndex - 1) },
-                            onNext = { jumpToMatch(activeMatchIndex + 1) },
-                            onReplaceOne = {
-                                if (!readOnly && searchResult != null && searchResult.matches.isNotEmpty()) {
-                                    val idx = activeMatchIndex.coerceIn(0, searchResult.matches.lastIndex)
-                                    val m = searchResult.matches[idx]
-                                    val nextText = currentText.replaceRange(m.start, m.end, replaceQuery)
-                                    pushEdit(
-                                        TextFieldValue(
-                                            nextText,
-                                            selection = TextRange(m.start, m.start + replaceQuery.length),
-                                        )
+                if (findOpen) {
+                    FindReplaceBar(
+                        findQuery = findQuery,
+                        replaceQuery = replaceQuery,
+                        replaceOpen = replaceOpen,
+                        caseSensitive = caseSensitive,
+                        wholeWord = wholeWord,
+                        useRegex = useRegex,
+                        matchCount = searchResult?.matches?.size ?: 0,
+                        activeMatchIndex = activeMatchIndex,
+                        error = searchResult?.error,
+                        readOnly = readOnly,
+                        onFindQueryChange = {
+                            findQuery = it
+                            activeMatchIndex = 0
+                        },
+                        onReplaceQueryChange = { replaceQuery = it },
+                        onToggleReplace = { replaceOpen = !replaceOpen },
+                        onToggleCase = { caseSensitive = !caseSensitive },
+                        onToggleWholeWord = { wholeWord = !wholeWord },
+                        onToggleRegex = { useRegex = !useRegex },
+                        onPrev = { jumpToMatch(activeMatchIndex - 1) },
+                        onNext = { jumpToMatch(activeMatchIndex + 1) },
+                        onReplaceOne = {
+                            if (!readOnly && searchResult != null && searchResult.matches.isNotEmpty()) {
+                                val idx = activeMatchIndex.coerceIn(0, searchResult.matches.lastIndex)
+                                val m = searchResult.matches[idx]
+                                val nextText = currentText.replaceRange(m.start, m.end, replaceQuery)
+                                pushEdit(
+                                    TextFieldValue(
+                                        nextText,
+                                        selection = TextRange(m.start, m.start + replaceQuery.length),
+                                    )
+                                )
+                            }
+                        },
+                        onReplaceAll = {
+                            if (!readOnly && findQuery.isNotEmpty()) {
+                                val (replaced, count) = TextDocumentEngine.replaceAllSinglePass(
+                                    source = currentText,
+                                    query = findQuery,
+                                    replacement = replaceQuery,
+                                    ignoreCase = !caseSensitive,
+                                    wholeWord = wholeWord,
+                                    useRegex = useRegex,
+                                )
+                                if (count > 0) {
+                                    pushEdit(TextFieldValue(replaced, selection = TextRange(0)))
+                                }
+                            }
+                        },
+                        onClose = {
+                            findOpen = false
+                            replaceOpen = false
+                        },
+                    )
+                }
+
+                val effectiveWrap = preferences.wordWrap && !isLargeFile
+                val vScroll = rememberScrollState()
+                val hScroll = rememberScrollState()
+                val textStyle = TextStyle(
+                    color = viewportFg,
+                    fontFamily = editorFontFamily,
+                    fontSize = preferences.fontSizeSp.sp,
+                    lineHeight = (preferences.fontSizeSp * preferences.lineHeight).sp,
+                )
+                val gutterFontSizeSp = (preferences.fontSizeSp - 2).coerceAtLeast(10)
+                val gutterDigits = lineCount.toString().length.coerceAtLeast(2)
+                val gutterWidthDp = (gutterDigits * gutterFontSizeSp * 0.65f + 10f).dp
+
+                // Keep Floating toolbar strictly inside the viewport box ABOVE the status bar
+                // so the bottom file info line is NEVER covered.
+                CompositionLocalProvider(LocalTextSelectionColors provides selectionColors) {
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .background(viewportBg),
+                    ) {
+                        val minViewportHeight = maxHeight
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(vScroll)
+                                .heightIn(min = minViewportHeight)
+                                .padding(
+                                    top = 6.dp,
+                                    bottom = if (preferences.toolbarMode == ToolbarMode.FLOATING) 76.dp else 16.dp,
+                                ),
+                        ) {
+                            if (preferences.showLineNumbers) {
+                                val gutterText = remember(lineCount) {
+                                    (1..lineCount).joinToString("\n")
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .width(gutterWidthDp)
+                                        .padding(start = 4.dp, end = 6.dp),
+                                    contentAlignment = Alignment.TopEnd,
+                                ) {
+                                    Text(
+                                        text = gutterText,
+                                        style = textStyle.copy(
+                                            fontSize = gutterFontSizeSp.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = viewportFg.copy(alpha = 0.45f),
+                                            textAlign = TextAlign.End,
+                                        ),
+                                        modifier = Modifier.fillMaxWidth(),
                                     )
                                 }
-                            },
-                            onReplaceAll = {
-                                if (!readOnly && findQuery.isNotEmpty()) {
-                                    val (replaced, count) = TextDocumentEngine.replaceAllSinglePass(
-                                        source = currentText,
-                                        query = findQuery,
-                                        replacement = replaceQuery,
-                                        ignoreCase = !caseSensitive,
-                                        wholeWord = wholeWord,
-                                        useRegex = useRegex,
-                                    )
-                                    if (count > 0) {
-                                        pushEdit(TextFieldValue(replaced, selection = TextRange(0)))
+                                Box(
+                                    modifier = Modifier
+                                        .width(1.dp)
+                                        .heightIn(min = minViewportHeight)
+                                        .background(viewportFg.copy(alpha = 0.08f)),
+                                )
+                            }
+
+                            BasicTextField(
+                                value = editorValue,
+                                onValueChange = { next ->
+                                    if (!readOnly) pushEdit(next)
+                                    else editorValue = editorValue.copy(selection = next.selection)
+                                },
+                                readOnly = readOnly,
+                                textStyle = textStyle,
+                                cursorBrush = SolidColor(selectionAccent),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = (minViewportHeight - 24.dp).coerceAtLeast(120.dp))
+                                    .let { if (effectiveWrap) it else it.horizontalScroll(hScroll) }
+                                    .padding(
+                                        start = if (preferences.showLineNumbers) 6.dp else 12.dp,
+                                        end = 12.dp,
+                                    ),
+                                decorationBox = { inner ->
+                                    Box {
+                                        if (currentText.isEmpty()) {
+                                            Text(
+                                                text = "Tap to start typing…",
+                                                style = textStyle.copy(color = viewportFg.copy(alpha = 0.38f)),
+                                            )
+                                        }
+                                        inner()
                                     }
-                                }
-                            },
-                            onClose = {
-                                findOpen = false
-                                replaceOpen = false
-                            },
+                                },
+                            )
+                        }
+
+                        if (preferences.toolbarMode == ToolbarMode.FLOATING) {
+                            Surface(
+                                shape = RoundedCornerShape(28.dp),
+                                shadowElevation = 6.dp,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                            ) {
+                                DynamicEditorToolbar(
+                                    order = preferences.toolbarOrder,
+                                    enabled = preferences.enabledToolbarActions,
+                                    canUndo = undoStack.isNotEmpty(),
+                                    canRedo = redoStack.isNotEmpty(),
+                                    tabLabel = preferences.tabMode.shortLabel,
+                                    selectMode = selectMode,
+                                    wordWrap = preferences.wordWrap,
+                                    readOnly = readOnly,
+                                    floating = true,
+                                    onAction = handleToolbarAction,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Clickable Status Bar (always visible below viewport & floating toolbar)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Ln $cursorLine, Col $cursorCol",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.clickable { showGoToLine = true },
+                        )
+                        Text("·", style = MaterialTheme.typography.labelSmall)
+                        Text(
+                            text = TextDocumentEngine.formatBytes(byteSize),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-
-                    val effectiveWrap = preferences.wordWrap && !isLargeFile
-                    val vScroll = rememberScrollState()
-                    val hScroll = rememberScrollState()
-                    val textStyle = TextStyle(
-                        color = viewportFg,
-                        fontFamily = editorFontFamily,
-                        fontSize = preferences.fontSizeSp.sp,
-                        lineHeight = (preferences.fontSizeSp * preferences.lineHeight).sp,
-                    )
-                    val gutterFontSizeSp = (preferences.fontSizeSp - 2).coerceAtLeast(10)
-                    val gutterDigits = lineCount.toString().length.coerceAtLeast(2)
-                    val gutterWidthDp = (gutterDigits * gutterFontSizeSp * 0.65f + 10f).dp
-
-                    CompositionLocalProvider(LocalTextSelectionColors provides selectionColors) {
-                        BoxWithConstraints(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth()
-                                .background(viewportBg),
-                        ) {
-                            val minViewportHeight = maxHeight
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .verticalScroll(vScroll)
-                                    .heightIn(min = minViewportHeight)
-                                    .padding(
-                                        top = 6.dp,
-                                        bottom = if (preferences.toolbarMode == ToolbarMode.FLOATING) 84.dp else 16.dp,
-                                    ),
-                            ) {
-                                if (preferences.showLineNumbers) {
-                                    val gutterText = remember(lineCount) {
-                                        (1..lineCount).joinToString("\n")
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .width(gutterWidthDp)
-                                            .padding(start = 4.dp, end = 6.dp),
-                                        contentAlignment = Alignment.TopEnd,
-                                    ) {
-                                        Text(
-                                            text = gutterText,
-                                            style = textStyle.copy(
-                                                fontSize = gutterFontSizeSp.sp,
-                                                fontFamily = FontFamily.Monospace,
-                                                color = viewportFg.copy(alpha = 0.45f),
-                                                textAlign = TextAlign.End,
-                                            ),
-                                            modifier = Modifier.fillMaxWidth(),
-                                        )
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .width(1.dp)
-                                            .heightIn(min = minViewportHeight)
-                                            .background(viewportFg.copy(alpha = 0.08f)),
-                                    )
-                                }
-
-                                // Full-height touch target so tapping anywhere on an empty/short page opens editing.
-                                BasicTextField(
-                                    value = editorValue,
-                                    onValueChange = { next ->
-                                        if (!readOnly) pushEdit(next)
-                                        else editorValue = editorValue.copy(selection = next.selection)
-                                    },
-                                    readOnly = readOnly,
-                                    textStyle = textStyle,
-                                    cursorBrush = SolidColor(selectionAccent),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = (minViewportHeight - 24.dp).coerceAtLeast(120.dp))
-                                        .let { if (effectiveWrap) it else it.horizontalScroll(hScroll) }
-                                        .padding(
-                                            start = if (preferences.showLineNumbers) 6.dp else 12.dp,
-                                            end = 12.dp,
-                                        ),
-                                    decorationBox = { inner ->
-                                        Box {
-                                            if (currentText.isEmpty()) {
-                                                Text(
-                                                    text = "Tap to start typing…",
-                                                    style = textStyle.copy(color = viewportFg.copy(alpha = 0.38f)),
-                                                )
-                                            }
-                                            inner()
-                                        }
-                                    },
-                                )
-                            }
-                        }
-                    }
-
-                    // Clickable Status Bar
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                            .padding(horizontal = 10.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                text = "Ln $cursorLine, Col $cursorCol",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.clickable { showGoToLine = true },
-                            )
-                            Text("·", style = MaterialTheme.typography.labelSmall)
-                            Text(
-                                text = TextDocumentEngine.formatBytes(byteSize),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                text = encoding.label,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.clickable { showEncoding = true },
-                            )
-                            Text("·", style = MaterialTheme.typography.labelSmall)
-                            Text(
-                                text = lineBreak.label,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.clickable { showLineBreak = true },
-                            )
-                        }
-                    }
-
-                    val handleToolbarAction: (ToolbarActionId) -> Unit = { action ->
-                        when (action) {
-                            ToolbarActionId.UNDO -> if (undoStack.isNotEmpty()) {
-                                redoStack.add(editorValue)
-                                editorValue = undoStack.removeAt(undoStack.lastIndex)
-                            }
-                            ToolbarActionId.REDO -> if (redoStack.isNotEmpty()) {
-                                undoStack.add(editorValue)
-                                editorValue = redoStack.removeAt(redoStack.lastIndex)
-                            }
-                            ToolbarActionId.TAB -> insertAtSelection(preferences.tabMode.text)
-                            ToolbarActionId.SELECT -> selectMode = !selectMode
-                            ToolbarActionId.SELECT_ALL -> {
-                                val isAll = editorValue.selection.start == 0 &&
-                                    editorValue.selection.end == currentText.length &&
-                                    currentText.isNotEmpty()
-                                editorValue = if (isAll) {
-                                    editorValue.copy(selection = TextRange(currentText.length))
-                                } else {
-                                    editorValue.copy(selection = TextRange(0, currentText.length))
-                                }
-                            }
-                            ToolbarActionId.FIND -> findOpen = !findOpen
-                            ToolbarActionId.CLIPBOARD -> scope.launch { drawerState.open() }
-                            ToolbarActionId.WRAP -> {
-                                onUpdatePreferences(preferences.copy(wordWrap = !preferences.wordWrap))
-                            }
-                            ToolbarActionId.CUT -> cutSelection()
-                            ToolbarActionId.COPY -> copySelection()
-                            ToolbarActionId.PASTE -> pasteAtCursor()
-                            ToolbarActionId.SAVE -> saveCurrent()
-                            ToolbarActionId.COLLAPSE -> {
-                                lastVisibleToolbarMode = preferences.toolbarMode
-                                onUpdatePreferences(preferences.copy(toolbarMode = ToolbarMode.HIDDEN))
-                            }
-                        }
-                    }
-
-                    if (preferences.toolbarMode == ToolbarMode.DOCKED) {
-                        DynamicEditorToolbar(
-                            order = preferences.toolbarOrder,
-                            enabled = preferences.enabledToolbarActions,
-                            canUndo = undoStack.isNotEmpty(),
-                            canRedo = redoStack.isNotEmpty(),
-                            tabLabel = preferences.tabMode.shortLabel,
-                            selectMode = selectMode,
-                            wordWrap = preferences.wordWrap,
-                            readOnly = readOnly,
-                            onAction = handleToolbarAction,
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = encoding.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.clickable { showEncoding = true },
+                        )
+                        Text("·", style = MaterialTheme.typography.labelSmall)
+                        Text(
+                            text = lineBreak.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.clickable { showLineBreak = true },
                         )
                     }
                 }
 
-                if (preferences.toolbarMode == ToolbarMode.FLOATING) {
-                    Surface(
-                        shape = RoundedCornerShape(28.dp),
-                        shadowElevation = 6.dp,
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(horizontal = 12.dp, vertical = 12.dp),
-                    ) {
-                        DynamicEditorToolbar(
-                            order = preferences.toolbarOrder,
-                            enabled = preferences.enabledToolbarActions,
-                            canUndo = undoStack.isNotEmpty(),
-                            canRedo = redoStack.isNotEmpty(),
-                            tabLabel = preferences.tabMode.shortLabel,
-                            selectMode = selectMode,
-                            wordWrap = preferences.wordWrap,
-                            readOnly = readOnly,
-                            floating = true,
-                            onAction = { action ->
-                                when (action) {
-                                    ToolbarActionId.UNDO -> if (undoStack.isNotEmpty()) {
-                                        redoStack.add(editorValue)
-                                        editorValue = undoStack.removeAt(undoStack.lastIndex)
-                                    }
-                                    ToolbarActionId.REDO -> if (redoStack.isNotEmpty()) {
-                                        undoStack.add(editorValue)
-                                        editorValue = redoStack.removeAt(redoStack.lastIndex)
-                                    }
-                                    ToolbarActionId.TAB -> insertAtSelection(preferences.tabMode.text)
-                                    ToolbarActionId.SELECT -> selectMode = !selectMode
-                                    ToolbarActionId.SELECT_ALL -> {
-                                        val isAll = editorValue.selection.start == 0 &&
-                                            editorValue.selection.end == currentText.length &&
-                                            currentText.isNotEmpty()
-                                        editorValue = if (isAll) {
-                                            editorValue.copy(selection = TextRange(currentText.length))
-                                        } else {
-                                            editorValue.copy(selection = TextRange(0, currentText.length))
-                                        }
-                                    }
-                                    ToolbarActionId.FIND -> findOpen = !findOpen
-                                    ToolbarActionId.CLIPBOARD -> scope.launch { drawerState.open() }
-                                    ToolbarActionId.WRAP -> {
-                                        onUpdatePreferences(preferences.copy(wordWrap = !preferences.wordWrap))
-                                    }
-                                    ToolbarActionId.CUT -> cutSelection()
-                                    ToolbarActionId.COPY -> copySelection()
-                                    ToolbarActionId.PASTE -> pasteAtCursor()
-                                    ToolbarActionId.SAVE -> saveCurrent()
-                                    ToolbarActionId.COLLAPSE -> {
-                                        lastVisibleToolbarMode = ToolbarMode.FLOATING
-                                        onUpdatePreferences(preferences.copy(toolbarMode = ToolbarMode.HIDDEN))
-                                    }
-                                }
-                            },
-                        )
-                    }
+                if (preferences.toolbarMode == ToolbarMode.DOCKED) {
+                    DynamicEditorToolbar(
+                        order = preferences.toolbarOrder,
+                        enabled = preferences.enabledToolbarActions,
+                        canUndo = undoStack.isNotEmpty(),
+                        canRedo = redoStack.isNotEmpty(),
+                        tabLabel = preferences.tabMode.shortLabel,
+                        selectMode = selectMode,
+                        wordWrap = preferences.wordWrap,
+                        readOnly = readOnly,
+                        onAction = handleToolbarAction,
+                    )
                 }
             }
         }
@@ -1305,6 +1332,7 @@ fun EditorApp(
     pendingGuardAction?.let { action ->
         UnsavedChangesDialog(
             fileName = if (isUntitled) "textEd" else fileName,
+            quitting = action is PendingGuardAction.QuitApp,
             onSaveAndContinue = {
                 val saved = saveCurrent()
                 pendingGuardAction = null
@@ -1469,15 +1497,16 @@ private fun DynamicEditorToolbar(
                 TextButton(
                     onClick = { onAction(action) },
                     enabled = isEnabled,
-                    modifier = Modifier.height(40.dp),
+                    modifier = Modifier.height(48.dp),
                 ) {
-                    Text(tabLabel, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text(tabLabel, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 }
             } else {
+                // 48dp minimum M3 touch target + 24dp icon (+20% over 20dp).
                 IconButton(
                     onClick = { onAction(action) },
                     enabled = isEnabled,
-                    modifier = Modifier.size(40.dp),
+                    modifier = Modifier.size(48.dp),
                 ) {
                     Icon(
                         imageVector = toolbarActionIcon(action),
@@ -1487,7 +1516,7 @@ private fun DynamicEditorToolbar(
                             highlighted -> MaterialTheme.colorScheme.primary
                             else -> MaterialTheme.colorScheme.onSurfaceVariant
                         },
-                        modifier = Modifier.size(20.dp),
+                        modifier = Modifier.size(24.dp),
                     )
                 }
             }

@@ -28,6 +28,10 @@ object AppIcons {
         vec("ArrowBack", "M20,11H7.83l5.59,-5.59L12,4l-8,8 8,8 1.41,-1.41L7.83,13H20v-2z", autoMirror = true)
     }
 
+    val Article: ImageVector by lazy {
+        vec("Article", "M19,5v14H5V5h14m0,-2H5C3.9,3 3,3.9 3,5v14c0,1.1 0.9,2 2,2h14c1.1,0 2,-0.9 2,-2V5c0,-1.1 -0.9,-2 -2,-2zM14,17H7v-2h7v2zM17,13H7v-2h10v2zM17,9H7V7h10v2z")
+    }
+
     val Check: ImageVector by lazy {
         vec("Check", "M9,16.17L4.83,12l-1.42,1.41L9,19 21,7l-1.41,-1.41z")
     }
@@ -154,6 +158,10 @@ object AppIcons {
 
     val Tag: ImageVector by lazy {
         vec("Tag", "M20,10V8h-4V4h-2v4h-4V4H8v4H4v2h4v4H4v2h4v4h2v-4h4v4h2v-4h4v-2h-4v-4H20zM14,14h-4v-4h4V14z")
+    }
+
+    val Toolbar: ImageVector by lazy {
+        vec("Toolbar", "M19,3H5C3.9,3 3,3.9 3,5v14c0,1.1 0.9,2 2,2h14c1.1,0 2,-0.9 2,-2V5C21,3.9 20.1,3 19,3zM19,19H5v-3h14V19zM19,14H5V5h14V14z")
     }
 
     val Tune: ImageVector by lazy {

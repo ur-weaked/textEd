@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -24,23 +25,29 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -62,7 +69,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
 import wkd.texted.app.BuildConfig
 import wkd.texted.app.data.EditorPreferences
@@ -78,6 +86,12 @@ import wkd.texted.app.engine.LineBreakStyle
 import wkd.texted.app.engine.TextDocumentEngine
 import wkd.texted.app.ui.theme.ThemeMode
 import kotlin.math.roundToInt
+
+private enum class FullScreenPreferencePage {
+    NONE,
+    VIEWPORT,
+    TOOLBAR,
+}
 
 fun isValidHexColor(hex: String): Boolean {
     val clean = hex.trim().removePrefix("#")
@@ -108,51 +122,82 @@ fun toolbarActionIcon(id: ToolbarActionId): ImageVector = when (id) {
     ToolbarActionId.COLLAPSE -> AppIcons.KeyboardArrowDown
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun PillSegmentedRow(
+private fun M3SegmentedRow(
     options: List<String>,
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Surface(
-        shape = CircleShape,
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        modifier = modifier.fillMaxWidth(),
+    SingleChoiceSegmentedButtonRow(modifier = modifier.fillMaxWidth()) {
+        options.forEachIndexed { idx, label ->
+            val selected = idx == selectedIndex
+            SegmentedButton(
+                selected = selected,
+                onClick = { onSelect(idx) },
+                shape = SegmentedButtonDefaults.itemShape(index = idx, count = options.size),
+                icon = {},
+                colors = SegmentedButtonDefaults.colors(
+                    activeContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    activeContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    activeBorderColor = MaterialTheme.colorScheme.outline,
+                    inactiveContainerColor = Color.Transparent,
+                    inactiveContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    inactiveBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                ),
+            ) {
+                Text(
+                    text = label,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PillSelectorRow(
+    options: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            options.forEachIndexed { idx, label ->
-                val selected = idx == selectedIndex
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(34.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (selected) MaterialTheme.colorScheme.primaryContainer
-                            else Color.Transparent
-                        )
-                        .clickable { onSelect(idx) }
-                        .padding(horizontal = 6.dp),
-                ) {
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.Center,
+        options.forEachIndexed { idx, label ->
+            val selected = idx == selectedIndex
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(36.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
                     )
-                }
+                    .clickable { onSelect(idx) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    color = if (selected) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
             }
         }
     }
@@ -239,7 +284,6 @@ fun ClipboardDrawerContent(
                 onCheckedChange = onToggleHistory,
             )
 
-            // Explain behavior cleanly while OFF; hide once ON.
             if (!historyEnabled) {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
@@ -396,6 +440,11 @@ fun ClipboardDrawerContent(
     }
 }
 
+/**
+ * Revamped Preferences bottom sheet matching the clean grouped card layout:
+ * - App card: Theme segmented button, conditional Pure black toggle, Automatic backup toggle, Toolbar position segmented button.
+ * - More settings card: Viewport & Toolbar rows that open full-screen settings pages.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PreferencesSheet(
@@ -406,150 +455,250 @@ fun PreferencesSheet(
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var selectedTab by remember { mutableIntStateOf(0) }
-    val tabs = listOf("App", "Viewport", "Toolbar")
+    var fullPage by remember { mutableStateOf(FullScreenPreferencePage.NONE) }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        dragHandle = {
-            Box(
-                modifier = Modifier
-                    .padding(top = 12.dp, bottom = 6.dp)
-                    .width(36.dp)
-                    .height(4.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)),
-            )
-        },
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 580.dp)
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "Preferences",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
+    if (fullPage == FullScreenPreferencePage.NONE) {
+        ModalBottomSheet(
+            onDismissRequest = onDismiss,
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            dragHandle = {
+                Box(
+                    modifier = Modifier
+                        .padding(top = 12.dp, bottom = 6.dp)
+                        .width(40.dp)
+                        .height(4.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)),
                 )
-                IconButton(onClick = onDismiss, modifier = Modifier.size(34.dp)) {
-                    Icon(AppIcons.Close, contentDescription = "Close preferences", modifier = Modifier.size(18.dp))
-                }
-            }
-
-            PillSegmentedRow(
-                options = tabs,
-                selectedIndex = selectedTab,
-                onSelect = { selectedTab = it },
-            )
-
+            },
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f, fill = false)
-                    .verticalScroll(rememberScrollState()),
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                when (selectedTab) {
-                    0 -> AppPreferencesTab(
-                        preferences = preferences,
-                        hasStoragePermission = hasStoragePermission,
-                        onRequestStoragePermission = onRequestStoragePermission,
-                        onUpdate = onUpdate,
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Preferences",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
                     )
-                    1 -> ViewportPreferencesTab(preferences, onUpdate)
-                    else -> ToolbarPreferencesTab(preferences, onUpdate)
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
+                        Icon(AppIcons.Close, contentDescription = "Close preferences", modifier = Modifier.size(20.dp))
+                    }
+                }
+
+                Text(
+                    text = "App",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 2.dp),
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = "Theme",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            PillSelectorRow(
+                                options = ThemeMode.entries.map { it.label },
+                                selectedIndex = ThemeMode.entries.indexOf(preferences.themeMode).coerceAtLeast(0),
+                                onSelect = { idx -> onUpdate(preferences.copy(themeMode = ThemeMode.entries[idx])) },
+                            )
+                        }
+
+                        if (preferences.themeMode == ThemeMode.DARK) {
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onUpdate(preferences.copy(pureBlack = !preferences.pureBlack)) }
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "Pure black",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Switch(
+                                    checked = preferences.pureBlack,
+                                    onCheckedChange = { onUpdate(preferences.copy(pureBlack = it)) },
+                                )
+                            }
+                        }
+
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                        )
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onUpdate(preferences.copy(autoBackup = !preferences.autoBackup)) }
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Automatic backup",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Switch(
+                                checked = preferences.autoBackup,
+                                onCheckedChange = { onUpdate(preferences.copy(autoBackup = it)) },
+                            )
+                        }
+
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                        )
+
+                        Column(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = "Toolbar position",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            M3SegmentedRow(
+                                options = ToolbarMode.entries.map { it.label },
+                                selectedIndex = ToolbarMode.entries.indexOf(preferences.toolbarMode).coerceAtLeast(0),
+                                onSelect = { idx -> onUpdate(preferences.copy(toolbarMode = ToolbarMode.entries[idx])) },
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(2.dp))
+
+                Text(
+                    text = "More settings",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 2.dp),
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        MoreSettingsRow(
+                            icon = AppIcons.Article,
+                            label = "Viewport",
+                            onClick = { fullPage = FullScreenPreferencePage.VIEWPORT },
+                        )
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                        )
+                        MoreSettingsRow(
+                            icon = AppIcons.Toolbar,
+                            label = "Toolbar",
+                            onClick = { fullPage = FullScreenPreferencePage.TOOLBAR },
+                        )
+                        if (!hasStoragePermission) {
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onRequestStoragePermission() }
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Storage access",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                    Text(
+                                        text = "Needed for large files and ~ backups",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                TextButton(onClick = onRequestStoragePermission) {
+                                    Text("Allow")
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun AppPreferencesTab(
-    preferences: EditorPreferences,
-    hasStoragePermission: Boolean,
-    onRequestStoragePermission: () -> Unit,
-    onUpdate: (EditorPreferences) -> Unit,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-            text = "App theme",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        PillSegmentedRow(
-            options = ThemeMode.entries.map { it.label },
-            selectedIndex = ThemeMode.entries.indexOf(preferences.themeMode).coerceAtLeast(0),
-            onSelect = { idx -> onUpdate(preferences.copy(themeMode = ThemeMode.entries[idx])) },
-        )
-        if (preferences.themeMode == ThemeMode.DARK) {
-            TonalToggleCard(
-                label = "Pure black (monochrome)",
-                checked = preferences.pureBlack,
-                onCheckedChange = { onUpdate(preferences.copy(pureBlack = it)) },
-            )
-        }
-    }
-
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-            text = "Toolbar layout",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        PillSegmentedRow(
-            options = ToolbarMode.entries.map { it.label },
-            selectedIndex = ToolbarMode.entries.indexOf(preferences.toolbarMode).coerceAtLeast(0),
-            onSelect = { idx -> onUpdate(preferences.copy(toolbarMode = ToolbarMode.entries[idx])) },
-        )
-    }
-
-    TonalToggleCard(
-        label = "Auto-backup (~)",
-        checked = preferences.autoBackup,
-        onCheckedChange = { onUpdate(preferences.copy(autoBackup = it)) },
-    )
-
-    if (!hasStoragePermission) {
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            modifier = Modifier.fillMaxWidth(),
+    } else {
+        Dialog(
+            onDismissRequest = { fullPage = FullScreenPreferencePage.NONE },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Storage access",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium,
+            Scaffold(
+                containerColor = MaterialTheme.colorScheme.surface,
+                topBar = {
+                    TopAppBar(
+                        title = {
+                            Text(
+                                text = if (fullPage == FullScreenPreferencePage.VIEWPORT) "Viewport" else "Toolbar",
+                                fontWeight = FontWeight.Bold,
+                            )
+                        },
+                        navigationIcon = {
+                            IconButton(onClick = { fullPage = FullScreenPreferencePage.NONE }) {
+                                Icon(AppIcons.ArrowBack, contentDescription = "Back to Preferences")
+                            }
+                        },
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        ),
                     )
-                    Text(
-                        text = "Needed for large files and ~ backups",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Spacer(Modifier.width(8.dp))
-                TextButton(onClick = onRequestStoragePermission) {
-                    Text("Allow")
+                },
+            ) { innerPadding ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp, vertical = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    if (fullPage == FullScreenPreferencePage.VIEWPORT) {
+                        ViewportPreferencesContent(preferences, onUpdate)
+                    } else {
+                        ToolbarPreferencesContent(preferences, onUpdate)
+                    }
                 }
             }
         }
@@ -557,7 +706,42 @@ private fun AppPreferencesTab(
 }
 
 @Composable
-private fun ViewportPreferencesTab(
+private fun MoreSettingsRow(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(22.dp),
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.weight(1f),
+        )
+        Icon(
+            imageVector = AppIcons.ChevronRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(20.dp),
+        )
+    }
+}
+
+@Composable
+private fun ViewportPreferencesContent(
     preferences: EditorPreferences,
     onUpdate: (EditorPreferences) -> Unit,
 ) {
@@ -567,7 +751,7 @@ private fun ViewportPreferencesTab(
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        PillSegmentedRow(
+        M3SegmentedRow(
             options = ViewportFont.entries.map { it.label },
             selectedIndex = ViewportFont.entries.indexOf(preferences.fontFamily).coerceAtLeast(0),
             onSelect = { idx -> onUpdate(preferences.copy(fontFamily = ViewportFont.entries[idx])) },
@@ -575,11 +759,11 @@ private fun ViewportPreferencesTab(
     }
 
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -625,7 +809,7 @@ private fun ViewportPreferencesTab(
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        PillSegmentedRow(
+        M3SegmentedRow(
             options = ViewportThemeMode.entries.map { it.label },
             selectedIndex = ViewportThemeMode.entries.indexOf(preferences.viewportThemeMode).coerceAtLeast(0),
             onSelect = { idx ->
@@ -634,13 +818,13 @@ private fun ViewportPreferencesTab(
         )
         if (preferences.viewportThemeMode == ViewportThemeMode.CUSTOM) {
             Surface(
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(18.dp),
                 color = MaterialTheme.colorScheme.surfaceContainer,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     val previewBg = parseHexColor(preferences.customBgHex, MaterialTheme.colorScheme.surfaceContainerLowest)
                     val previewFg = parseHexColor(preferences.customFgHex, MaterialTheme.colorScheme.onSurface)
@@ -686,28 +870,71 @@ private fun ViewportPreferencesTab(
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        PillSegmentedRow(
+        M3SegmentedRow(
             options = TabMode.entries.map { it.label },
             selectedIndex = TabMode.entries.indexOf(preferences.tabMode).coerceAtLeast(0),
             onSelect = { idx -> onUpdate(preferences.copy(tabMode = TabMode.entries[idx])) },
         )
     }
 
-    TonalToggleCard(
-        label = "Show line numbers",
-        checked = preferences.showLineNumbers,
-        onCheckedChange = { onUpdate(preferences.copy(showLineNumbers = it)) },
-    )
-    TonalToggleCard(
-        label = "Word wrap",
-        checked = preferences.wordWrap,
-        onCheckedChange = { onUpdate(preferences.copy(wordWrap = it)) },
-    )
-    TonalToggleCard(
-        label = "Syntax highlighting",
-        checked = preferences.syntaxColoring,
-        onCheckedChange = { onUpdate(preferences.copy(syntaxColoring = it)) },
-    )
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onUpdate(preferences.copy(showLineNumbers = !preferences.showLineNumbers)) }
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Show line numbers", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                Switch(
+                    checked = preferences.showLineNumbers,
+                    onCheckedChange = { onUpdate(preferences.copy(showLineNumbers = it)) },
+                )
+            }
+            HorizontalDivider(
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                modifier = Modifier.padding(horizontal = 16.dp),
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onUpdate(preferences.copy(wordWrap = !preferences.wordWrap)) }
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Word wrap", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                Switch(
+                    checked = preferences.wordWrap,
+                    onCheckedChange = { onUpdate(preferences.copy(wordWrap = it)) },
+                )
+            }
+            HorizontalDivider(
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                modifier = Modifier.padding(horizontal = 16.dp),
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onUpdate(preferences.copy(syntaxColoring = !preferences.syntaxColoring)) }
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Syntax highlighting", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                Switch(
+                    checked = preferences.syntaxColoring,
+                    onCheckedChange = { onUpdate(preferences.copy(syntaxColoring = it)) },
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -746,18 +973,18 @@ private fun HexColorField(
 }
 
 @Composable
-private fun ToolbarPreferencesTab(
+private fun ToolbarPreferencesContent(
     preferences: EditorPreferences,
     onUpdate: (EditorPreferences) -> Unit,
 ) {
     Text(
-        text = "Toggle or reorder toolbar buttons.",
+        text = "Drag the handle to reorder or toggle buttons below.",
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
 
     val density = LocalDensity.current
-    val rowHeightPx = with(density) { 54.dp.toPx() }
+    val rowHeightPx = with(density) { 58.dp.toPx() }
     var draggingAction by remember { mutableStateOf<ToolbarActionId?>(null) }
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
     val latestPreferences by rememberUpdatedState(preferences)
@@ -802,7 +1029,7 @@ private fun ToolbarPreferencesTab(
                     tonalElevation = if (isDragging) 4.dp else 0.dp,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
+                        .height(52.dp)
                         .zIndex(if (isDragging) 2f else 0f)
                         .graphicsLayer {
                             translationY = if (isDragging) dragOffsetY else 0f
@@ -819,9 +1046,9 @@ private fun ToolbarPreferencesTab(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 10.dp),
+                            .padding(horizontal = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Icon(
                             imageVector = AppIcons.DragHandle,
@@ -872,7 +1099,7 @@ private fun ToolbarPreferencesTab(
                             contentDescription = null,
                             tint = if (enabled) MaterialTheme.colorScheme.primary
                             else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp),
+                            modifier = Modifier.size(20.dp),
                         )
                         Text(
                             text = action.label,
@@ -1230,6 +1457,7 @@ fun GoToLineDialog(
 @Composable
 fun UnsavedChangesDialog(
     fileName: String,
+    quitting: Boolean = false,
     onSaveAndContinue: () -> Unit,
     onDiscardAndContinue: () -> Unit,
     onCancel: () -> Unit,
@@ -1237,7 +1465,12 @@ fun UnsavedChangesDialog(
     AlertDialog(
         onDismissRequest = onCancel,
         title = { Text("Unsaved changes") },
-        text = { Text("Save changes to $fileName before continuing?") },
+        text = {
+            Text(
+                if (quitting) "Save changes to $fileName before closing textEd?"
+                else "Save changes to $fileName before continuing?"
+            )
+        },
         confirmButton = {
             TextButton(onClick = onSaveAndContinue) { Text("Save") }
         },
