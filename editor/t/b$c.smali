@@ -1,0 +1,58 @@
+.class Ljoa/zipper/editor/t/b$c;
+.super Ljava/lang/Object;
+.source "SourceFile"
+
+# interfaces
+.implements Landroid/content/DialogInterface$OnClickListener;
+
+
+# annotations
+.annotation system Ldalvik/annotation/EnclosingMethod;
+    value = Ljoa/zipper/editor/t/b;->a(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/util/HashMap;Lj/b/a/a/d/a;)V
+.end annotation
+
+.annotation system Ldalvik/annotation/InnerClass;
+    accessFlags = 0x0
+    name = null
+.end annotation
+
+
+# instance fields
+.field final synthetic a:Ljoa/zipper/editor/t/b;
+
+
+# direct methods
+.method constructor <init>(Ljoa/zipper/editor/t/b;)V
+    .registers 2
+
+    .line 1
+    iput-object p1, p0, Ljoa/zipper/editor/t/b$c;->a:Ljoa/zipper/editor/t/b;
+
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+
+    return-void
+.end method
+
+
+# virtual methods
+.method public onClick(Landroid/content/DialogInterface;I)V
+    .registers 3
+
+    .line 1
+    iget-object p1, p0, Ljoa/zipper/editor/t/b$c;->a:Ljoa/zipper/editor/t/b;
+
+    invoke-static {p1}, Ljoa/zipper/editor/t/b;->e(Ljoa/zipper/editor/t/b;)Lj/b/a/a/d/a;
+
+    move-result-object p1
+
+    const/4 p2, 0x0
+
+    invoke-virtual {p1, p2}, Lj/b/a/a/d/a;->a(Ljava/lang/Object;)V
+
+    .line 2
+    iget-object p1, p0, Ljoa/zipper/editor/t/b$c;->a:Ljoa/zipper/editor/t/b;
+
+    invoke-static {p1}, Ljoa/zipper/editor/t/b;->f(Ljoa/zipper/editor/t/b;)V
+
+    return-void
+.end method

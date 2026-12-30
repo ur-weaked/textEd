@@ -1,0 +1,61 @@
+.class Ljoa/zipper/editor/control/FileSaveDialog$e;
+.super Ljava/lang/Object;
+.source "SourceFile"
+
+# interfaces
+.implements Landroid/content/DialogInterface$OnDismissListener;
+
+
+# annotations
+.annotation system Ldalvik/annotation/EnclosingMethod;
+    value = Ljoa/zipper/editor/control/FileSaveDialog;->c()V
+.end annotation
+
+.annotation system Ldalvik/annotation/InnerClass;
+    accessFlags = 0x0
+    name = null
+.end annotation
+
+
+# instance fields
+.field final synthetic a:Ljoa/zipper/editor/control/FileSaveDialog;
+
+
+# direct methods
+.method constructor <init>(Ljoa/zipper/editor/control/FileSaveDialog;)V
+    .registers 2
+
+    .line 1
+    iput-object p1, p0, Ljoa/zipper/editor/control/FileSaveDialog$e;->a:Ljoa/zipper/editor/control/FileSaveDialog;
+
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+
+    return-void
+.end method
+
+
+# virtual methods
+.method public onDismiss(Landroid/content/DialogInterface;)V
+    .registers 2
+
+    .line 1
+    iget-object p1, p0, Ljoa/zipper/editor/control/FileSaveDialog$e;->a:Ljoa/zipper/editor/control/FileSaveDialog;
+
+    invoke-static {p1}, Ljoa/zipper/editor/control/FileSaveDialog;->A(Ljoa/zipper/editor/control/FileSaveDialog;)Ljoa/zipper/editor/control/FileSaveDialog$m;
+
+    move-result-object p1
+
+    if-eqz p1, :cond_11
+
+    .line 2
+    iget-object p1, p0, Ljoa/zipper/editor/control/FileSaveDialog$e;->a:Ljoa/zipper/editor/control/FileSaveDialog;
+
+    invoke-static {p1}, Ljoa/zipper/editor/control/FileSaveDialog;->A(Ljoa/zipper/editor/control/FileSaveDialog;)Ljoa/zipper/editor/control/FileSaveDialog$m;
+
+    move-result-object p1
+
+    invoke-virtual {p1}, Ljoa/zipper/editor/control/FileSaveDialog$m;->b()V
+
+    :cond_11
+    return-void
+.end method
