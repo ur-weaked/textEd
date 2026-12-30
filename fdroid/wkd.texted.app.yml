@@ -1,0 +1,29 @@
+# F-Droid Metadata Recipe Template for textEd (wkd.texted.app)
+# Replace <your-username> with your GitHub username before submitting to fdroiddata.
+
+Categories:
+  - Writing
+  - System
+License: Apache-2.0
+AuthorName: weaked
+SourceCode: https://github.com/<your-username>/textEd
+IssueTracker: https://github.com/<your-username>/textEd/issues
+Changelog: https://github.com/<your-username>/textEd/blob/main/CHANGELOG.md
+
+AutoName: textEd
+
+RepoType: git
+Repo: https://github.com/<your-username>/textEd.git
+
+Builds:
+  - versionName: 26.12.29
+    versionCode: 26122901
+    commit: v26.12.29
+    subdir: app
+    gradle:
+      - yes
+
+AutoUpdateMode: Version
+UpdateCheckMode: Tags
+CurrentVersion: 26.12.29
+CurrentVersionCode: 26122901

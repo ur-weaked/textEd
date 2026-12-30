@@ -1,0 +1,14 @@
+textEd is a clean, lightweight text editor for Android that works completely offline. Open quick notes, logs, config files, or very large documents without ads, accounts, or tracking.
+
+Key features:
+• Opens smoothly into a clean, blank page ready for typing.
+• Handles very large files comfortably, offering a safe read-only choice for files over 200 MB.
+• Keeps your previous saved version next to your file (~) every time you save.
+• Built-in Find and Replace, Undo and Redo, Go to line, and a handy Tab button above the keyboard.
+• Reads and converts common character codes (UTF-8, UTF-16, Windows-1252, ISO-8859-1) and line breaks (LF, CRLF, CR).
+• Optional clipboard panel that keeps up to 25 recent items and saves only pinned snippets after you close the app.
+• Choose System, Light, or Dark mode, optional Pure black for OLED screens, soft reading palettes (Default, Paper, Sepia, Slate), or custom editor colors.
+• Docked, floating, or hidden editing toolbar—toggle and reorder buttons any way you like.
+
+Private by design:
+textEd has no internet permission. Your files, notes, and snippets never leave your device.
