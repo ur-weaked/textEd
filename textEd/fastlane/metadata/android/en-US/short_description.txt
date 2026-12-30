@@ -1,0 +1,1 @@
+Fast, offline text editor built for everyday notes and very large files.

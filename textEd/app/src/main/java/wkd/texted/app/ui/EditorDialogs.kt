@@ -1,0 +1,1611 @@
+package wkd.texted.app.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.zIndex
+import wkd.texted.app.BuildConfig
+import wkd.texted.app.data.EditorPreferences
+import wkd.texted.app.data.RecentFileEntry
+import wkd.texted.app.data.TabMode
+import wkd.texted.app.data.ToolbarActionId
+import wkd.texted.app.data.ToolbarMode
+import wkd.texted.app.data.ViewportFont
+import wkd.texted.app.data.ViewportThemeMode
+import wkd.texted.app.engine.ClipboardEntry
+import wkd.texted.app.engine.EncodingOption
+import wkd.texted.app.engine.LineBreakStyle
+import wkd.texted.app.engine.TextDocumentEngine
+import wkd.texted.app.ui.theme.ThemeMode
+import kotlin.math.roundToInt
+
+private enum class FullScreenPreferencePage {
+    NONE,
+    VIEWPORT,
+    TOOLBAR,
+}
+
+fun isValidHexColor(hex: String): Boolean {
+    val clean = hex.trim().removePrefix("#")
+    return (clean.length == 6 || clean.length == 8) && clean.toLongOrNull(16) != null
+}
+
+fun parseHexColor(hex: String, fallback: Color): Color {
+    val clean = hex.trim().removePrefix("#")
+    if (clean.length != 6 && clean.length != 8) return fallback
+    val value = clean.toLongOrNull(16) ?: return fallback
+    val argb = if (clean.length == 6) (0xFF000000L or value) else value
+    return Color(argb.toInt())
+}
+
+fun toolbarActionIcon(id: ToolbarActionId): ImageVector = when (id) {
+    ToolbarActionId.UNDO -> AppIcons.Undo
+    ToolbarActionId.REDO -> AppIcons.Redo
+    ToolbarActionId.TAB -> AppIcons.KeyboardTab
+    ToolbarActionId.SELECT -> AppIcons.HighlightAlt
+    ToolbarActionId.SELECT_ALL -> AppIcons.SelectAll
+    ToolbarActionId.FIND -> AppIcons.Search
+    ToolbarActionId.CLIPBOARD -> AppIcons.ContentPaste
+    ToolbarActionId.WRAP -> AppIcons.WrapText
+    ToolbarActionId.CUT -> AppIcons.ContentCut
+    ToolbarActionId.COPY -> AppIcons.ContentCopy
+    ToolbarActionId.PASTE -> AppIcons.ContentPaste
+    ToolbarActionId.SAVE -> AppIcons.Save
+    ToolbarActionId.COLLAPSE -> AppIcons.KeyboardArrowDown
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun M3SegmentedRow(
+    options: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    SingleChoiceSegmentedButtonRow(modifier = modifier.fillMaxWidth()) {
+        options.forEachIndexed { idx, label ->
+            val selected = idx == selectedIndex
+            SegmentedButton(
+                selected = selected,
+                onClick = { onSelect(idx) },
+                shape = SegmentedButtonDefaults.itemShape(index = idx, count = options.size),
+                icon = {},
+                colors = SegmentedButtonDefaults.colors(
+                    activeContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    activeContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    activeBorderColor = MaterialTheme.colorScheme.outline,
+                    inactiveContainerColor = Color.Transparent,
+                    inactiveContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    inactiveBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                ),
+            ) {
+                Text(
+                    text = label,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PillSelectorRow(
+    options: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        options.forEachIndexed { idx, label ->
+            val selected = idx == selectedIndex
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(36.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                    )
+                    .clickable { onSelect(idx) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    color = if (selected) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TonalToggleCard(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) },
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+            )
+            Switch(checked = checked, onCheckedChange = onCheckedChange)
+        }
+    }
+}
+
+@Composable
+fun ClipboardDrawerContent(
+    items: List<ClipboardEntry>,
+    historyEnabled: Boolean,
+    onToggleHistory: (Boolean) -> Unit,
+    onInsert: (String) -> Unit,
+    onCopy: (String) -> Unit,
+    onTogglePin: (String) -> Unit,
+    onDelete: (String) -> Unit,
+    onClearUnpinned: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val sorted = remember(items) {
+        items.filter { it.pinned } + items.filterNot { it.pinned }
+    }
+    val hasUnpinned = sorted.any { !it.pinned }
+
+    ModalDrawerSheet(
+        modifier = Modifier.width(308.dp),
+        drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        drawerShape = RoundedCornerShape(topEnd = 28.dp, bottomEnd = 28.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxHeight()
+                .padding(horizontal = 14.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Clipboard",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+                IconButton(onClick = onClose, modifier = Modifier.size(34.dp)) {
+                    Icon(AppIcons.Close, contentDescription = "Close clipboard", modifier = Modifier.size(18.dp))
+                }
+            }
+
+            TonalToggleCard(
+                label = "Save clipboard history",
+                checked = historyEnabled,
+                onCheckedChange = onToggleHistory,
+            )
+
+            if (!historyEnabled) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Text(
+                            text = "How Clipboard history works",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "• Auto-saves text you copy or cut (up to 25 items, 64 KB each).",
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = "• Replaces the oldest unpinned item when full.",
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = "• Pinned items stay saved; unpinned clear on exit.",
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (sorted.isEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(20.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                AppIcons.ContentPaste,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(24.dp),
+                            )
+                            Text(
+                                text = if (historyEnabled) "Nothing saved yet" else "Clipboard history is off",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = if (historyEnabled) {
+                                    "Copy or cut text and it will appear here automatically."
+                                } else {
+                                    "Toggle Save clipboard history above to start saving."
+                                },
+                                fontSize = 13.sp,
+                                lineHeight = 18.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
+                } else {
+                    sorted.forEach { entry ->
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .clickable {
+                                        onInsert(entry.text)
+                                        onClose()
+                                    }
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = entry.text,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    val meta = buildString {
+                                        if (entry.pinned) append("Pinned · ")
+                                        append(entry.createdAt)
+                                        if (entry.truncated) append(" · truncated")
+                                    }
+                                    Text(
+                                        text = meta,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Row {
+                                        IconButton(
+                                            onClick = { onTogglePin(entry.id) },
+                                            modifier = Modifier.size(30.dp),
+                                        ) {
+                                            Icon(
+                                                AppIcons.PushPin,
+                                                contentDescription = if (entry.pinned) "Unpin item" else "Pin item",
+                                                tint = if (entry.pinned) MaterialTheme.colorScheme.primary
+                                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { onCopy(entry.text) },
+                                            modifier = Modifier.size(30.dp),
+                                        ) {
+                                            Icon(
+                                                AppIcons.ContentCopy,
+                                                contentDescription = "Copy item",
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { onDelete(entry.id) },
+                                            modifier = Modifier.size(30.dp),
+                                        ) {
+                                            Icon(
+                                                AppIcons.Delete,
+                                                contentDescription = "Delete item",
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (hasUnpinned) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(40.dp)
+                        .clip(CircleShape)
+                        .clickable { onClearUnpinned() },
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = "Clear",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Revamped Preferences bottom sheet matching the clean grouped card layout:
+ * - App card: Theme segmented button, conditional Pure black toggle, Automatic backup toggle, Toolbar position segmented button.
+ * - More settings card: Viewport & Toolbar rows that open full-screen settings pages.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PreferencesSheet(
+    preferences: EditorPreferences,
+    hasStoragePermission: Boolean,
+    onRequestStoragePermission: () -> Unit,
+    onUpdate: (EditorPreferences) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var fullPage by remember { mutableStateOf(FullScreenPreferencePage.NONE) }
+
+    if (fullPage == FullScreenPreferencePage.NONE) {
+        ModalBottomSheet(
+            onDismissRequest = onDismiss,
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            dragHandle = {
+                Box(
+                    modifier = Modifier
+                        .padding(top = 12.dp, bottom = 6.dp)
+                        .width(40.dp)
+                        .height(4.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)),
+                )
+            },
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Preferences",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
+                        Icon(AppIcons.Close, contentDescription = "Close preferences", modifier = Modifier.size(20.dp))
+                    }
+                }
+
+                Text(
+                    text = "App",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 2.dp),
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = "Theme",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            PillSelectorRow(
+                                options = ThemeMode.entries.map { it.label },
+                                selectedIndex = ThemeMode.entries.indexOf(preferences.themeMode).coerceAtLeast(0),
+                                onSelect = { idx -> onUpdate(preferences.copy(themeMode = ThemeMode.entries[idx])) },
+                            )
+                        }
+
+                        if (preferences.themeMode == ThemeMode.DARK) {
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onUpdate(preferences.copy(pureBlack = !preferences.pureBlack)) }
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "Pure black",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Switch(
+                                    checked = preferences.pureBlack,
+                                    onCheckedChange = { onUpdate(preferences.copy(pureBlack = it)) },
+                                )
+                            }
+                        }
+
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                        )
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onUpdate(preferences.copy(autoBackup = !preferences.autoBackup)) }
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Automatic backup",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Switch(
+                                checked = preferences.autoBackup,
+                                onCheckedChange = { onUpdate(preferences.copy(autoBackup = it)) },
+                            )
+                        }
+
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                        )
+
+                        Column(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = "Toolbar position",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            M3SegmentedRow(
+                                options = ToolbarMode.entries.map { it.label },
+                                selectedIndex = ToolbarMode.entries.indexOf(preferences.toolbarMode).coerceAtLeast(0),
+                                onSelect = { idx -> onUpdate(preferences.copy(toolbarMode = ToolbarMode.entries[idx])) },
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(2.dp))
+
+                Text(
+                    text = "More settings",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 2.dp),
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        MoreSettingsRow(
+                            icon = AppIcons.Article,
+                            label = "Viewport",
+                            onClick = { fullPage = FullScreenPreferencePage.VIEWPORT },
+                        )
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                        )
+                        MoreSettingsRow(
+                            icon = AppIcons.Toolbar,
+                            label = "Toolbar",
+                            onClick = { fullPage = FullScreenPreferencePage.TOOLBAR },
+                        )
+                        if (!hasStoragePermission) {
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onRequestStoragePermission() }
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Storage access",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                    Text(
+                                        text = "Needed for large files and ~ backups",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                TextButton(onClick = onRequestStoragePermission) {
+                                    Text("Allow")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        Dialog(
+            onDismissRequest = { fullPage = FullScreenPreferencePage.NONE },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Scaffold(
+                containerColor = MaterialTheme.colorScheme.surface,
+                topBar = {
+                    TopAppBar(
+                        title = {
+                            Text(
+                                text = if (fullPage == FullScreenPreferencePage.VIEWPORT) "Viewport" else "Toolbar",
+                                fontWeight = FontWeight.Bold,
+                            )
+                        },
+                        navigationIcon = {
+                            IconButton(onClick = { fullPage = FullScreenPreferencePage.NONE }) {
+                                Icon(AppIcons.ArrowBack, contentDescription = "Back to Preferences")
+                            }
+                        },
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        ),
+                    )
+                },
+            ) { innerPadding ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp, vertical = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    if (fullPage == FullScreenPreferencePage.VIEWPORT) {
+                        ViewportPreferencesContent(preferences, onUpdate)
+                    } else {
+                        ToolbarPreferencesContent(preferences, onUpdate)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MoreSettingsRow(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(22.dp),
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.weight(1f),
+        )
+        Icon(
+            imageVector = AppIcons.ChevronRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(20.dp),
+        )
+    }
+}
+
+@Composable
+private fun ViewportPreferencesContent(
+    preferences: EditorPreferences,
+    onUpdate: (EditorPreferences) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = "Font family",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        M3SegmentedRow(
+            options = ViewportFont.entries.map { it.label },
+            selectedIndex = ViewportFont.entries.indexOf(preferences.fontFamily).coerceAtLeast(0),
+            onSelect = { idx -> onUpdate(preferences.copy(fontFamily = ViewportFont.entries[idx])) },
+        )
+    }
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text("Font size", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                Text(
+                    "${preferences.fontSizeSp} sp",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Slider(
+                value = preferences.fontSizeSp.toFloat(),
+                onValueChange = { onUpdate(preferences.copy(fontSizeSp = it.roundToInt().coerceIn(10, 24))) },
+                valueRange = 10f..24f,
+                steps = 13,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text("Line height", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                Text(
+                    "%.2f×".format(preferences.lineHeight),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Slider(
+                value = preferences.lineHeight,
+                onValueChange = {
+                    val snapped = ((it * 20f).roundToInt() / 20f).coerceIn(1.2f, 2.0f)
+                    onUpdate(preferences.copy(lineHeight = snapped))
+                },
+                valueRange = 1.2f..2.0f,
+            )
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = "Viewport theme",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        M3SegmentedRow(
+            options = ViewportThemeMode.entries.map { it.label },
+            selectedIndex = ViewportThemeMode.entries.indexOf(preferences.viewportThemeMode).coerceAtLeast(0),
+            onSelect = { idx ->
+                onUpdate(preferences.copy(viewportThemeMode = ViewportThemeMode.entries[idx]))
+            },
+        )
+        if (preferences.viewportThemeMode == ViewportThemeMode.CUSTOM) {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    val previewBg = parseHexColor(preferences.customBgHex, MaterialTheme.colorScheme.surfaceContainerLowest)
+                    val previewFg = parseHexColor(preferences.customFgHex, MaterialTheme.colorScheme.onSurface)
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = previewBg,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp)),
+                    ) {
+                        Text(
+                            text = "1  Sample preview text",
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                                color = previewFg,
+                            ),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        )
+                    }
+                    HexColorField(
+                        label = "Background hex",
+                        value = preferences.customBgHex,
+                        onValueChange = { onUpdate(preferences.copy(customBgHex = it)) },
+                    )
+                    HexColorField(
+                        label = "Text hex",
+                        value = preferences.customFgHex,
+                        onValueChange = { onUpdate(preferences.copy(customFgHex = it)) },
+                    )
+                    HexColorField(
+                        label = "Selection hex",
+                        value = preferences.customSelectionHex,
+                        onValueChange = { onUpdate(preferences.copy(customSelectionHex = it)) },
+                    )
+                }
+            }
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = "Tab key width",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        M3SegmentedRow(
+            options = TabMode.entries.map { it.label },
+            selectedIndex = TabMode.entries.indexOf(preferences.tabMode).coerceAtLeast(0),
+            onSelect = { idx -> onUpdate(preferences.copy(tabMode = TabMode.entries[idx])) },
+        )
+    }
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onUpdate(preferences.copy(showLineNumbers = !preferences.showLineNumbers)) }
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Show line numbers", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                Switch(
+                    checked = preferences.showLineNumbers,
+                    onCheckedChange = { onUpdate(preferences.copy(showLineNumbers = it)) },
+                )
+            }
+            HorizontalDivider(
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                modifier = Modifier.padding(horizontal = 16.dp),
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onUpdate(preferences.copy(wordWrap = !preferences.wordWrap)) }
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Word wrap", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                Switch(
+                    checked = preferences.wordWrap,
+                    onCheckedChange = { onUpdate(preferences.copy(wordWrap = it)) },
+                )
+            }
+            HorizontalDivider(
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                modifier = Modifier.padding(horizontal = 16.dp),
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onUpdate(preferences.copy(syntaxColoring = !preferences.syntaxColoring)) }
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Syntax highlighting", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                Switch(
+                    checked = preferences.syntaxColoring,
+                    onCheckedChange = { onUpdate(preferences.copy(syntaxColoring = it)) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HexColorField(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+) {
+    val valid = isValidHexColor(value)
+    val swatch = parseHexColor(value, Color.Transparent)
+    OutlinedTextField(
+        value = value,
+        onValueChange = { next ->
+            if (next.length <= 9) onValueChange(next)
+        },
+        label = { Text(label) },
+        singleLine = true,
+        isError = !valid,
+        leadingIcon = {
+            Box(
+                modifier = Modifier
+                    .size(18.dp)
+                    .clip(CircleShape)
+                    .background(swatch)
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
+            )
+        },
+        supportingText = if (!valid) {
+            { Text("Use #RRGGBB format") }
+        } else {
+            null
+        },
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth(),
+    )
+}
+
+@Composable
+private fun ToolbarPreferencesContent(
+    preferences: EditorPreferences,
+    onUpdate: (EditorPreferences) -> Unit,
+) {
+    Text(
+        text = "Drag the handle to reorder or toggle buttons below.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+
+    val density = LocalDensity.current
+    val rowHeightPx = with(density) { 58.dp.toPx() }
+    var draggingAction by remember { mutableStateOf<ToolbarActionId?>(null) }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    val latestPreferences by rememberUpdatedState(preferences)
+    val latestOnUpdate by rememberUpdatedState(onUpdate)
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        preferences.toolbarOrder.forEachIndexed { index, action ->
+            key(action) {
+                val enabled = action in preferences.enabledToolbarActions
+                val isDragging = draggingAction == action
+                val moveUp: () -> Boolean = {
+                    val prefs = latestPreferences
+                    val currentIdx = prefs.toolbarOrder.indexOf(action)
+                    if (currentIdx > 0) {
+                        val next = prefs.toolbarOrder.toMutableList()
+                        val item = next.removeAt(currentIdx)
+                        next.add(currentIdx - 1, item)
+                        latestOnUpdate(prefs.copy(toolbarOrder = next))
+                        true
+                    } else {
+                        false
+                    }
+                }
+                val moveDown: () -> Boolean = {
+                    val prefs = latestPreferences
+                    val currentIdx = prefs.toolbarOrder.indexOf(action)
+                    if (currentIdx in 0 until prefs.toolbarOrder.lastIndex) {
+                        val next = prefs.toolbarOrder.toMutableList()
+                        val item = next.removeAt(currentIdx)
+                        next.add(currentIdx + 1, item)
+                        latestOnUpdate(prefs.copy(toolbarOrder = next))
+                        true
+                    } else {
+                        false
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = if (isDragging) MaterialTheme.colorScheme.surfaceContainerHighest
+                    else MaterialTheme.colorScheme.surfaceContainer,
+                    tonalElevation = if (isDragging) 4.dp else 0.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .zIndex(if (isDragging) 2f else 0f)
+                        .graphicsLayer {
+                            translationY = if (isDragging) dragOffsetY else 0f
+                        }
+                        .semantics {
+                            customActions = buildList {
+                                if (index > 0) add(CustomAccessibilityAction("Move up", moveUp))
+                                if (index < preferences.toolbarOrder.lastIndex) {
+                                    add(CustomAccessibilityAction("Move down", moveDown))
+                                }
+                            }
+                        },
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = AppIcons.DragHandle,
+                            contentDescription = "Reorder ${action.label}",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .size(28.dp)
+                                .pointerInput(action) {
+                                    detectVerticalDragGestures(
+                                        onDragStart = {
+                                            draggingAction = action
+                                            dragOffsetY = 0f
+                                        },
+                                        onDragEnd = {
+                                            draggingAction = null
+                                            dragOffsetY = 0f
+                                        },
+                                        onDragCancel = {
+                                            draggingAction = null
+                                            dragOffsetY = 0f
+                                        },
+                                        onVerticalDrag = { _, delta ->
+                                            val prefs = latestPreferences
+                                            val currentIdx = prefs.toolbarOrder.indexOf(action)
+                                            if (currentIdx < 0) return@detectVerticalDragGestures
+                                            dragOffsetY += delta
+                                            if (dragOffsetY >= rowHeightPx * 0.55f &&
+                                                currentIdx < prefs.toolbarOrder.lastIndex
+                                            ) {
+                                                val next = prefs.toolbarOrder.toMutableList()
+                                                val moved = next.removeAt(currentIdx)
+                                                next.add(currentIdx + 1, moved)
+                                                latestOnUpdate(prefs.copy(toolbarOrder = next))
+                                                dragOffsetY -= rowHeightPx
+                                            } else if (dragOffsetY <= -rowHeightPx * 0.55f && currentIdx > 0) {
+                                                val next = prefs.toolbarOrder.toMutableList()
+                                                val moved = next.removeAt(currentIdx)
+                                                next.add(currentIdx - 1, moved)
+                                                latestOnUpdate(prefs.copy(toolbarOrder = next))
+                                                dragOffsetY += rowHeightPx
+                                            }
+                                        },
+                                    )
+                                },
+                        )
+                        Icon(
+                            imageVector = toolbarActionIcon(action),
+                            contentDescription = null,
+                            tint = if (enabled) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Text(
+                            text = action.label,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Switch(
+                            checked = enabled,
+                            onCheckedChange = { checked ->
+                                val prefs = latestPreferences
+                                val nextEnabled = prefs.enabledToolbarActions.toMutableSet()
+                                if (checked) nextEnabled.add(action) else if (nextEnabled.size > 1) {
+                                    nextEnabled.remove(action)
+                                }
+                                latestOnUpdate(prefs.copy(enabledToolbarActions = nextEnabled))
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun StoragePermissionDialog(
+    onAllow: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Storage access") },
+        text = {
+            Text(
+                "textEd works completely offline with no internet permission. Allowing storage access lets you open large files directly and save ~ backups next to them."
+            )
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Not now") }
+        },
+        confirmButton = {
+            Button(onClick = onAllow) { Text("Allow") }
+        },
+    )
+}
+
+@Composable
+fun HistoryDialog(
+    items: List<RecentFileEntry>,
+    onOpen: (RecentFileEntry) -> Unit,
+    onTogglePin: (String) -> Unit,
+    onRemove: (String) -> Unit,
+    onClearAll: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sorted = remember(items) {
+        items.filter { it.pinned } + items.filterNot { it.pinned }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(AppIcons.History, contentDescription = null)
+                Text("History")
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 360.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (sorted.isEmpty()) {
+                    Text(
+                        text = "No recently opened files yet.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    sorted.forEach { item ->
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    onOpen(item)
+                                    onDismiss()
+                                },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    AppIcons.Description,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = item.name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = "${TextDocumentEngine.formatBytes(item.byteSize)} · ${item.encoding} · ${item.lineBreak} · Ln ${item.lastLine}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onTogglePin(item.uriString) },
+                                    modifier = Modifier.size(28.dp),
+                                ) {
+                                    Icon(
+                                        AppIcons.PushPin,
+                                        contentDescription = if (item.pinned) "Unpin file" else "Pin file",
+                                        tint = if (item.pinned) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onRemove(item.uriString) },
+                                    modifier = Modifier.size(28.dp),
+                                ) {
+                                    Icon(
+                                        AppIcons.Close,
+                                        contentDescription = "Remove from history",
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        dismissButton = {
+            if (sorted.isNotEmpty()) {
+                TextButton(onClick = onClearAll) { Text("Clear all") }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        },
+    )
+}
+
+@Composable
+fun PropertiesDialog(
+    fileName: String,
+    uriLabel: String,
+    byteSize: Long,
+    lineCount: Int,
+    wordCount: Int,
+    charCount: Int,
+    encoding: EncodingOption,
+    lineBreak: LineBreakStyle,
+    onDismiss: () -> Unit,
+) {
+    val rows = listOf(
+        "File name" to fileName,
+        "Location" to uriLabel,
+        "File size" to TextDocumentEngine.formatBytes(byteSize),
+        "Lines" to lineCount.toString(),
+        "Words" to wordCount.toString(),
+        "Characters" to charCount.toString(),
+        "Character code" to encoding.label,
+        "Line breaks" to lineBreak.label,
+    )
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("File properties") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                rows.forEach { (label, value) ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            label,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            value,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        },
+    )
+}
+
+@Composable
+fun EncodingDialog(
+    current: EncodingOption,
+    onSelect: (EncodingOption, Boolean) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var pending by remember { mutableStateOf(current) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Character code") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                EncodingOption.entries.forEach { option ->
+                    val selected = pending == option
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (selected) MaterialTheme.colorScheme.primaryContainer
+                        else Color.Transparent,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { pending = option },
+                    ) {
+                        Text(
+                            text = option.label + if (option == current) " (current)" else "",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        )
+                    }
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = {
+                onSelect(pending, true)
+                onDismiss()
+            }) {
+                Text("Reopen with")
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                onSelect(pending, false)
+                onDismiss()
+            }) {
+                Text("Convert for save")
+            }
+        },
+    )
+}
+
+@Composable
+fun LineBreakDialog(
+    current: LineBreakStyle,
+    onSelect: (LineBreakStyle) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val options = listOf(
+        LineBreakStyle.LF to "Android, Linux, macOS (\\n)",
+        LineBreakStyle.CRLF to "Windows (\\r\\n)",
+        LineBreakStyle.CR to "Legacy Classic Mac (\\r)",
+    )
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Line breaks") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                options.forEach { (style, desc) ->
+                    val selected = current == style
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (selected) MaterialTheme.colorScheme.primaryContainer
+                        else MaterialTheme.colorScheme.surfaceContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                onSelect(style)
+                                onDismiss()
+                            },
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                            Text(style.label, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                desc,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        },
+    )
+}
+
+@Composable
+fun GoToLineDialog(
+    maxLine: Int,
+    currentLine: Int,
+    onJump: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var input by remember { mutableStateOf(currentLine.toString()) }
+    val parsed = input.trim().toIntOrNull()
+    val valid = parsed != null && parsed in 1..maxLine.coerceAtLeast(1)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Go to line") },
+        text = {
+            OutlinedTextField(
+                value = input,
+                onValueChange = { input = it.filter { ch -> ch.isDigit() } },
+                label = { Text("Line number (1–$maxLine)") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                isError = input.isNotEmpty() && !valid,
+                shape = RoundedCornerShape(14.dp),
+            )
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = valid,
+                onClick = {
+                    parsed?.let { onJump(it) }
+                    onDismiss()
+                },
+            ) {
+                Text("Go")
+            }
+        },
+    )
+}
+
+@Composable
+fun UnsavedChangesDialog(
+    fileName: String,
+    quitting: Boolean = false,
+    onSaveAndContinue: () -> Unit,
+    onDiscardAndContinue: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = { Text("Unsaved changes") },
+        text = {
+            Text(
+                if (quitting) "Save changes to $fileName before closing textEd?"
+                else "Save changes to $fileName before continuing?"
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = onSaveAndContinue) { Text("Save") }
+        },
+        dismissButton = {
+            Row {
+                TextButton(onClick = onCancel) { Text("Cancel") }
+                TextButton(onClick = onDiscardAndContinue) { Text("Discard") }
+            }
+        },
+    )
+}
+
+@Composable
+fun VeryLargeFileDialog(
+    fileName: String,
+    byteSize: Long,
+    onReadOnly: () -> Unit,
+    onEditAnyway: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = { Text("Very large file") },
+        text = {
+            Text("$fileName is ${TextDocumentEngine.formatBytes(byteSize)}. Opening it read only keeps scrolling smooth.")
+        },
+        confirmButton = {
+            TextButton(onClick = onReadOnly) { Text("Open read only") }
+        },
+        dismissButton = {
+            Row {
+                TextButton(onClick = onCancel) { Text("Cancel") }
+                TextButton(onClick = onEditAnyway) { Text("Edit anyway") }
+            }
+        },
+    )
+}
+
+@Composable
+fun HelpDialog(onDismiss: () -> Unit) {
+    val sections = listOf(
+        "Auto-backup (~)" to "When turned on and storage access is granted, every save keeps the previous saved version next to your file with a ~ at the end.",
+        "Character codes" to "UTF-8 is standard for modern text. UTF-8 BOM adds a byte-order marker some Windows tools expect. UTF-16 LE/BE store 2-byte characters. Windows-1252 and ISO-8859-1 cover legacy Western text.",
+        "Line breaks" to "LF (\\n) is standard on Android, Linux, and macOS. CRLF (\\r\\n) is used on Windows. CR (\\r) is for legacy Classic Mac files.",
+        "Clipboard" to "Starts off. Turning it on automatically saves text copied or cut in textEd (up to 25 recent items, 64 KB max each), replacing the oldest unpinned copy when full. Only pinned items stay saved after closing textEd.",
+        "Large files" to "Large files pause word wrap and syntax highlighting automatically to stay responsive. Files over 200 MB ask before opening so you can pick Read only.",
+    )
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Help") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 380.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                sections.forEach { (title, body) ->
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                body,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        },
+    )
+}
+
+@Composable
+fun InfoDialog(
+    onOpenHelp: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("textEd") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "v${BuildConfig.VERSION_NAME} • weaked",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = "Lightweight, fast, private, offline-only text editor for Android. No internet permission, no ads, and no tracking.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onOpenHelp) { Text("Help") }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        },
+    )
+}

@@ -1,0 +1,1887 @@
+package wkd.texted.app.ui
+
+import android.Manifest
+import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.DocumentsContract
+import android.provider.OpenableColumns
+import android.provider.Settings
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
+import androidx.compose.foundation.text.selection.TextSelectionColors
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberDrawerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import wkd.texted.app.data.EditorPreferences
+import wkd.texted.app.data.PreferencesStore
+import wkd.texted.app.data.RecentFileEntry
+import wkd.texted.app.data.ToolbarActionId
+import wkd.texted.app.data.ToolbarMode
+import wkd.texted.app.data.ViewportFont
+import wkd.texted.app.data.ViewportThemeMode
+import wkd.texted.app.engine.ClipboardEntry
+import wkd.texted.app.engine.EncodingOption
+import wkd.texted.app.engine.FileTier
+import wkd.texted.app.engine.LineBuffer
+import wkd.texted.app.engine.LineBreakStyle
+import wkd.texted.app.engine.LineEditPatch
+import wkd.texted.app.engine.LineSearchResult
+import wkd.texted.app.engine.TextDocumentEngine
+import java.io.File
+
+private const val MAX_RENDERED_LINE_CHARS = 16_000
+
+private enum class MenuView {
+    ROOT,
+    FILE,
+    EDIT,
+}
+
+private sealed class PendingGuardAction {
+    data object NewFile : PendingGuardAction()
+    data object OpenPicker : PendingGuardAction()
+    data object QuitApp : PendingGuardAction()
+    data class OpenRecent(val entry: RecentFileEntry) : PendingGuardAction()
+}
+
+private data class PendingLargeFile(
+    val uri: Uri,
+    val name: String,
+    val byteSize: Long,
+)
+
+private fun hasFullStorageAccess(context: Context): Boolean =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        Environment.isExternalStorageManager()
+    } else {
+        val readGranted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_EXTERNAL_STORAGE,
+        ) == PackageManager.PERMISSION_GRANTED
+        val writeGranted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.WRITE_EXTERNAL_STORAGE,
+        ) == PackageManager.PERMISSION_GRANTED
+        readGranted && writeGranted
+    }
+
+private fun resolvePrimaryExternalFile(uri: Uri): File? {
+    if (uri.scheme == "file") return uri.path?.let { File(it) }
+    val authority = uri.authority ?: return null
+    if (authority == "com.android.externalstorage.documents") {
+        val docId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull() ?: return null
+        val parts = docId.split(":", limit = 2)
+        if (parts.size == 2 && parts[0].equals("primary", ignoreCase = true)) {
+            return File(Environment.getExternalStorageDirectory(), parts[1])
+        }
+    }
+    if (authority == "com.android.providers.downloads.documents") {
+        val docId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull() ?: return null
+        if (docId.startsWith("raw:")) {
+            return File(docId.removePrefix("raw:"))
+        }
+    }
+    return null
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun EditorScreen(
+    preferences: EditorPreferences,
+    store: PreferencesStore,
+    incomingUri: Uri?,
+    onConsumeIncomingUri: () -> Unit,
+    onUpdatePreferences: (EditorPreferences) -> Unit,
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val lazyListState = rememberLazyListState()
+    val hScroll = rememberScrollState()
+    val activeFocusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    val latestPreferences by rememberUpdatedState(preferences)
+
+    var fileUri by remember { mutableStateOf<Uri?>(null) }
+    var fileName by remember { mutableStateOf("textEd") }
+    var encoding by remember { mutableStateOf(EncodingOption.UTF_8) }
+    var lineBreak by remember { mutableStateOf(LineBreakStyle.LF) }
+    var byteSize by remember { mutableLongStateOf(0L) }
+    var readOnly by remember { mutableStateOf(false) }
+    var isDirty by remember { mutableStateOf(false) }
+    var isBusy by remember { mutableStateOf(false) }
+    var largeBannerDismissed by remember { mutableStateOf(false) }
+
+    // Virtualized line buffer — only visible lines are composed and laid out.
+    val docLines = remember { mutableStateListOf("") }
+    var activeLineIndex by remember { mutableIntStateOf(0) }
+    var activeLineField by remember { mutableStateOf(TextFieldValue("")) }
+    var focusTrigger by remember { mutableIntStateOf(0) }
+    var selectAllActive by remember { mutableStateOf(false) }
+    var selectMode by remember { mutableStateOf(false) }
+
+    // Compact delta-based undo/redo (stores only changed lines, not whole files).
+    val undoPatches = remember { mutableStateListOf<LineEditPatch>() }
+    val redoPatches = remember { mutableStateListOf<LineEditPatch>() }
+
+    // Cached stats for Properties dialog (computed lazily off the main thread).
+    var propWordCount by remember { mutableLongStateOf(0L) }
+    var propCharCount by remember { mutableLongStateOf(0L) }
+
+    val recentFiles = remember {
+        mutableStateListOf<RecentFileEntry>().apply { addAll(store.loadRecentFiles()) }
+    }
+    val clipboardItems = remember {
+        mutableStateListOf<ClipboardEntry>().apply { addAll(store.loadPinnedClipboard()) }
+    }
+    var lastCopiedSnippet by remember { mutableStateOf("") }
+    var lastRecordedClip by remember { mutableStateOf("") }
+    var lastRecordedAtMs by remember { mutableLongStateOf(0L) }
+
+    var menuExpanded by remember { mutableStateOf(false) }
+    var menuView by remember { mutableStateOf(MenuView.ROOT) }
+    var findOpen by remember { mutableStateOf(false) }
+    var replaceOpen by remember { mutableStateOf(false) }
+    var findQuery by remember { mutableStateOf("") }
+    var replaceQuery by remember { mutableStateOf("") }
+    var caseSensitive by remember { mutableStateOf(false) }
+    var wholeWord by remember { mutableStateOf(false) }
+    var useRegex by remember { mutableStateOf(false) }
+    var activeMatchIndex by remember { mutableIntStateOf(0) }
+    var searchResult by remember { mutableStateOf<LineSearchResult?>(null) }
+    var searchVersion by remember { mutableIntStateOf(0) }
+
+    var showPreferences by remember { mutableStateOf(false) }
+    var showHistory by remember { mutableStateOf(false) }
+    var showProperties by remember { mutableStateOf(false) }
+    var showEncoding by remember { mutableStateOf(false) }
+    var showLineBreak by remember { mutableStateOf(false) }
+    var showGoToLine by remember { mutableStateOf(false) }
+    var showHelp by remember { mutableStateOf(false) }
+    var showInfo by remember { mutableStateOf(false) }
+    var showStoragePrompt by remember { mutableStateOf(false) }
+    var hasStoragePermission by remember { mutableStateOf(hasFullStorageAccess(context)) }
+    var pendingLargeFile by remember { mutableStateOf<PendingLargeFile?>(null) }
+    var pendingGuardAction by remember { mutableStateOf<PendingGuardAction?>(null) }
+    var lastVisibleToolbarMode by remember {
+        mutableStateOf(
+            if (preferences.toolbarMode == ToolbarMode.HIDDEN) ToolbarMode.DOCKED else preferences.toolbarMode
+        )
+    }
+
+    val legacyPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        hasStoragePermission = hasFullStorageAccess(context)
+        onUpdatePreferences(latestPreferences.copy(storagePromptSeen = true))
+    }
+
+    fun requestStoragePermission() {
+        onUpdatePreferences(latestPreferences.copy(storagePromptSeen = true))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                Uri.parse("package:${context.packageName}"),
+            )
+            runCatching { context.startActivity(intent) }.onFailure {
+                runCatching {
+                    context.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                }
+            }
+        } else {
+            legacyPermissionLauncher.launch(
+                arrayOf(
+                    Manifest.permission.READ_EXTERNAL_STORAGE,
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                )
+            )
+        }
+    }
+
+    fun recordClipboardHistory(snippet: String) {
+        if (!latestPreferences.saveClipboardHistory || snippet.isEmpty()) return
+        val now = System.currentTimeMillis()
+        if (snippet == lastRecordedClip && now - lastRecordedAtMs < 300L) return
+        lastRecordedClip = snippet
+        lastRecordedAtMs = now
+        val updated = TextDocumentEngine.upsertClipboardItem(
+            existing = clipboardItems.toList(),
+            rawText = snippet,
+            id = now.toString(),
+            createdAt = "Just now",
+        )
+        clipboardItems.clear()
+        clipboardItems.addAll(updated)
+        store.savePinnedClipboard(updated)
+    }
+
+    // Listen to system clipboard changes while history is ON so native Copy/Cut popups also save.
+    DisposableEffect(preferences.saveClipboardHistory) {
+        if (!preferences.saveClipboardHistory) {
+            onDispose {}
+        } else {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            val listener = ClipboardManager.OnPrimaryClipChangedListener {
+                val clipText = runCatching {
+                    cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                }.getOrDefault("")
+                if (clipText.isNotEmpty()) {
+                    lastCopiedSnippet = clipText
+                    recordClipboardHistory(clipText)
+                }
+            }
+            cm?.addPrimaryClipChangedListener(listener)
+            onDispose { cm?.removePrimaryClipChangedListener(listener) }
+        }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasStoragePermission = hasFullStorageAccess(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(Unit) {
+        if (!hasStoragePermission && !preferences.storagePromptSeen) {
+            showStoragePrompt = true
+        }
+    }
+
+    LaunchedEffect(focusTrigger) {
+        if (focusTrigger > 0 && !readOnly) {
+            runCatching { activeFocusRequester.requestFocus() }
+            keyboardController?.show()
+        }
+    }
+
+    // Run search asynchronously off the main thread with a short debounce.
+    LaunchedEffect(findOpen, findQuery, caseSensitive, wholeWord, useRegex, searchVersion) {
+        if (!findOpen || findQuery.isEmpty()) {
+            searchResult = null
+            return@LaunchedEffect
+        }
+        delay(180)
+        val snapshot = docLines.toList()
+        val result = withContext(Dispatchers.Default) {
+            LineBuffer.findMatches(snapshot, findQuery, caseSensitive, wholeWord, useRegex)
+        }
+        searchResult = result
+        activeMatchIndex = if (result.matches.isEmpty()) 0 else activeMatchIndex.coerceIn(0, result.matches.lastIndex)
+    }
+
+    // Compute word/char counts lazily only when Properties dialog opens.
+    LaunchedEffect(showProperties) {
+        if (showProperties) {
+            val snapshot = docLines.toList()
+            val (words, chars) = withContext(Dispatchers.Default) {
+                LineBuffer.countWords(snapshot) to LineBuffer.countChars(snapshot)
+            }
+            propWordCount = words
+            propCharCount = chars
+        }
+    }
+
+    val isUntitled = fileUri == null
+    val isLargeFile = byteSize >= TextDocumentEngine.LARGE_FILE_BYTES
+    val lineCount = docLines.size.coerceAtLeast(1)
+    val cursorLine = (activeLineIndex + 1).coerceIn(1, lineCount)
+    val cursorCol = (activeLineField.selection.start + 1).coerceAtLeast(1)
+
+    BackHandler(enabled = drawerState.isOpen || menuExpanded || findOpen || showPreferences || isDirty) {
+        when {
+            drawerState.isOpen -> scope.launch { drawerState.close() }
+            menuExpanded -> {
+                menuExpanded = false
+                menuView = MenuView.ROOT
+            }
+            findOpen -> {
+                findOpen = false
+                replaceOpen = false
+            }
+            showPreferences -> showPreferences = false
+            isDirty -> pendingGuardAction = PendingGuardAction.QuitApp
+        }
+    }
+
+    fun showError(msg: String) {
+        scope.launch { snackbarHostState.showSnackbar(msg) }
+    }
+
+    fun activateLine(index: Int, col: Int? = null, requestFocus: Boolean = true) {
+        val safeIdx = index.coerceIn(0, (docLines.size - 1).coerceAtLeast(0))
+        val text = docLines.getOrElse(safeIdx) { "" }
+        val safeCol = (col ?: text.length).coerceIn(0, text.length)
+        activeLineIndex = safeIdx
+        activeLineField = TextFieldValue(text, selection = TextRange(safeCol))
+        if (requestFocus && !readOnly) {
+            focusTrigger++
+        }
+    }
+
+    fun pushPatch(patch: LineEditPatch) {
+        undoPatches.add(patch)
+        if (undoPatches.size > LineBuffer.MAX_UNDO_PATCHES) {
+            undoPatches.removeAt(0)
+        }
+        redoPatches.clear()
+        isDirty = true
+        selectAllActive = false
+        if (findOpen) searchVersion++
+    }
+
+    fun applyLineEdit(nextField: TextFieldValue) {
+        if (readOnly) {
+            activeLineField = activeLineField.copy(selection = nextField.selection)
+            return
+        }
+        val oldIdx = activeLineIndex.coerceIn(0, (docLines.size - 1).coerceAtLeast(0))
+        val oldLine = docLines.getOrElse(oldIdx) { "" }
+        if (nextField.text == oldLine) {
+            activeLineField = nextField
+            return
+        }
+
+        val oldCol = activeLineField.selection.start.coerceIn(0, oldLine.length)
+
+        // Check if text contains line breaks (Enter or multi-line paste).
+        if (nextField.text.indexOf('\n') >= 0 || nextField.text.indexOf('\r') >= 0) {
+            val inserted = LineBuffer.splitNormalizedLines(nextField.text)
+            val rawSelEnd = nextField.selection.end.coerceIn(0, nextField.text.length)
+            val prefix = nextField.text.substring(0, rawSelEnd)
+            val prefixLines = LineBuffer.splitNormalizedLines(prefix)
+            val targetLine = (oldIdx + prefixLines.lastIndex).coerceIn(0, oldIdx + inserted.lastIndex)
+            val targetCol = prefixLines.last().length
+
+            LineBuffer.applyPatch(docLines, oldIdx, 1, inserted)
+            byteSize = (byteSize + (nextField.text.length - oldLine.length)).coerceAtLeast(0L)
+            pushPatch(
+                LineEditPatch(
+                    startLine = oldIdx,
+                    oldLines = listOf(oldLine),
+                    newLines = inserted,
+                    oldLineIndex = oldIdx,
+                    oldCol = oldCol,
+                    newLineIndex = targetLine,
+                    newCol = targetCol,
+                )
+            )
+            val placedText = docLines.getOrElse(targetLine) { "" }
+            activeLineIndex = targetLine
+            activeLineField = TextFieldValue(
+                placedText,
+                selection = TextRange(targetCol.coerceIn(0, placedText.length)),
+            )
+            scope.launch {
+                val visible = lazyListState.layoutInfo.visibleItemsInfo
+                if (visible.none { it.index == targetLine }) {
+                    lazyListState.scrollToItem(targetLine)
+                }
+            }
+            return
+        }
+
+        docLines[oldIdx] = nextField.text
+        byteSize = (byteSize + (nextField.text.length - oldLine.length)).coerceAtLeast(0L)
+        pushPatch(
+            LineEditPatch(
+                startLine = oldIdx,
+                oldLines = listOf(oldLine),
+                newLines = listOf(nextField.text),
+                oldLineIndex = oldIdx,
+                oldCol = oldCol,
+                newLineIndex = oldIdx,
+                newCol = nextField.selection.start.coerceIn(0, nextField.text.length),
+            )
+        )
+        activeLineField = nextField
+    }
+
+    fun mergeCurrentLineUp() {
+        if (readOnly || activeLineIndex <= 0 || docLines.size <= 1) return
+        val curIdx = activeLineIndex
+        val prevIdx = curIdx - 1
+        val prevLine = docLines[prevIdx]
+        val curLine = docLines[curIdx]
+        val merged = prevLine + curLine
+        val joinCol = prevLine.length
+
+        LineBuffer.applyPatch(docLines, prevIdx, 2, listOf(merged))
+        byteSize = (byteSize - 1L).coerceAtLeast(0L)
+        pushPatch(
+            LineEditPatch(
+                startLine = prevIdx,
+                oldLines = listOf(prevLine, curLine),
+                newLines = listOf(merged),
+                oldLineIndex = curIdx,
+                oldCol = 0,
+                newLineIndex = prevIdx,
+                newCol = joinCol,
+            )
+        )
+        activeLineIndex = prevIdx
+        activeLineField = TextFieldValue(merged, selection = TextRange(joinCol))
+    }
+
+    fun undoEdit() {
+        if (undoPatches.isEmpty() || readOnly) return
+        val patch = undoPatches.removeAt(undoPatches.lastIndex)
+        LineBuffer.applyPatch(docLines, patch.startLine, patch.newLines.size, patch.oldLines)
+        redoPatches.add(patch)
+        isDirty = undoPatches.isNotEmpty()
+        selectAllActive = false
+        activateLine(patch.oldLineIndex, patch.oldCol, requestFocus = false)
+        if (findOpen) searchVersion++
+    }
+
+    fun redoEdit() {
+        if (redoPatches.isEmpty() || readOnly) return
+        val patch = redoPatches.removeAt(redoPatches.lastIndex)
+        LineBuffer.applyPatch(docLines, patch.startLine, patch.oldLines.size, patch.newLines)
+        undoPatches.add(patch)
+        isDirty = true
+        selectAllActive = false
+        activateLine(patch.newLineIndex, patch.newCol, requestFocus = false)
+        if (findOpen) searchVersion++
+    }
+
+    fun recordRecent(uri: Uri, name: String, enc: EncodingOption, lb: LineBreakStyle, size: Long, line: Int) {
+        val existing = recentFiles.firstOrNull { it.uriString == uri.toString() }
+        val entry = RecentFileEntry(
+            uriString = uri.toString(),
+            name = name,
+            encoding = enc.label,
+            lineBreak = lb.label,
+            byteSize = size,
+            lastLine = line,
+            pinned = existing?.pinned ?: false,
+            lastOpenedMillis = System.currentTimeMillis(),
+        )
+        recentFiles.removeAll { it.uriString == uri.toString() }
+        recentFiles.add(0, entry)
+        store.saveRecentFiles(recentFiles.toList())
+    }
+
+    fun queryMeta(uri: Uri): Pair<String, Long> {
+        var name = uri.lastPathSegment ?: "document.txt"
+        var size = 0L
+        context.contentResolver.query(
+            uri,
+            arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+            null,
+            null,
+            null,
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                if (nameIdx >= 0 && !cursor.isNull(nameIdx)) name = cursor.getString(nameIdx)
+                if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) size = cursor.getLong(sizeIdx)
+            }
+        }
+        return name to size
+    }
+
+    fun resetToEmpty() {
+        fileUri = null
+        fileName = "textEd"
+        docLines.clear()
+        docLines.add("")
+        activeLineIndex = 0
+        activeLineField = TextFieldValue("")
+        encoding = EncodingOption.UTF_8
+        lineBreak = LineBreakStyle.LF
+        byteSize = 0L
+        readOnly = false
+        isDirty = false
+        selectAllActive = false
+        largeBannerDismissed = false
+        undoPatches.clear()
+        redoPatches.clear()
+        searchResult = null
+    }
+
+    fun loadUri(uri: Uri, name: String, openReadOnly: Boolean, initialLine: Int = 1, forcedEncoding: EncodingOption? = null) {
+        scope.launch {
+            isBusy = true
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    runCatching {
+                        context.contentResolver.takePersistableUriPermission(
+                            uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                        )
+                    }
+                    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)
+                    val enc = forcedEncoding ?: TextDocumentEngine.detectEncoding(bytes)
+                    val decoded = TextDocumentEngine.decodeBytes(bytes, enc)
+                    val lb = TextDocumentEngine.detectLineBreakStyle(decoded)
+                    val parsedLines = LineBuffer.splitNormalizedLines(decoded)
+                    Triple(Triple(enc, lb, bytes.size.toLong()), parsedLines, Unit)
+                }
+            }
+            isBusy = false
+            result.onSuccess { (meta, parsedLines, _) ->
+                val (enc, lb, size) = meta
+                fileUri = uri
+                fileName = name
+                encoding = enc
+                lineBreak = lb
+                byteSize = size
+                readOnly = openReadOnly
+                isDirty = false
+                selectAllActive = false
+                largeBannerDismissed = false
+                undoPatches.clear()
+                redoPatches.clear()
+                docLines.clear()
+                docLines.addAll(parsedLines)
+                val targetIdx = (initialLine - 1).coerceIn(0, (docLines.size - 1).coerceAtLeast(0))
+                activateLine(targetIdx, 0, requestFocus = false)
+                lazyListState.scrollToItem(targetIdx)
+                recordRecent(uri, name, enc, lb, size, targetIdx + 1)
+                if (findOpen) searchVersion++
+            }.onFailure {
+                showError("Could not open file")
+            }
+        }
+    }
+
+    fun requestOpenUri(uri: Uri, initialLine: Int = 1) {
+        val (name, size) = queryMeta(uri)
+        if (TextDocumentEngine.classifyFileTier(size) == FileTier.VERY_LARGE) {
+            pendingLargeFile = PendingLargeFile(uri, name, size)
+        } else {
+            loadUri(uri, name, openReadOnly = false, initialLine = initialLine)
+        }
+    }
+
+    fun writeSiblingBackupIfPossibleSync(uri: Uri, name: String) {
+        if (!latestPreferences.autoBackup || !hasFullStorageAccess(context)) return
+        val localFile = resolvePrimaryExternalFile(uri) ?: return
+        val parent = localFile.parentFile ?: return
+        val bytesToBackup = runCatching {
+            context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+        }.getOrNull() ?: runCatching {
+            if (localFile.exists()) localFile.readBytes() else null
+        }.getOrNull() ?: return
+        val backupName = TextDocumentEngine.getBackupFileName(localFile.name.ifEmpty { name })
+        runCatching {
+            File(parent, backupName).writeBytes(bytesToBackup)
+        }
+    }
+
+    fun writeToUri(uri: Uri, name: String, onSuccess: (() -> Unit)? = null) {
+        val snapshot = docLines.toList()
+        val enc = encoding
+        val lb = lineBreak
+        scope.launch {
+            isBusy = true
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    // Write sibling ~ backup BEFORE truncating/overwriting the target file.
+                    writeSiblingBackupIfPossibleSync(uri, name)
+                    val joined = LineBuffer.joinLines(snapshot, lb)
+                    val payload = TextDocumentEngine.encodeText(joined, enc, lb)
+                    context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(payload) }
+                        ?: error("Output stream unavailable")
+                    payload.size.toLong()
+                }
+            }
+            isBusy = false
+            result.onSuccess { writtenBytes ->
+                fileUri = uri
+                fileName = name
+                byteSize = writtenBytes
+                isDirty = false
+                recordRecent(uri, name, enc, lb, writtenBytes, cursorLine)
+                onSuccess?.invoke()
+            }.onFailure {
+                showError("Could not save file")
+            }
+        }
+    }
+
+    var pendingSaveCallback by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    val openLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) requestOpenUri(uri)
+    }
+
+    val saveAsLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        if (uri != null) {
+            val (name, _) = queryMeta(uri)
+            val cb = pendingSaveCallback
+            pendingSaveCallback = null
+            writeToUri(uri, name, onSuccess = cb)
+        } else {
+            pendingSaveCallback = null
+        }
+    }
+
+    fun saveCurrent(onSuccess: (() -> Unit)? = null) {
+        val uri = fileUri
+        if (uri == null) {
+            pendingSaveCallback = onSuccess
+            saveAsLauncher.launch("untitled.txt")
+            return
+        }
+        writeToUri(uri, fileName, onSuccess = onSuccess)
+    }
+
+    fun executeGuardAction(action: PendingGuardAction) {
+        when (action) {
+            PendingGuardAction.NewFile -> resetToEmpty()
+            PendingGuardAction.OpenPicker -> openLauncher.launch(
+                arrayOf("text/*", "application/json", "application/xml", "application/javascript")
+            )
+            PendingGuardAction.QuitApp -> (context as? Activity)?.finish()
+            is PendingGuardAction.OpenRecent -> {
+                requestOpenUri(Uri.parse(action.entry.uriString), initialLine = action.entry.lastLine)
+            }
+        }
+    }
+
+    fun requestGuarded(action: PendingGuardAction) {
+        if (isDirty) pendingGuardAction = action else executeGuardAction(action)
+    }
+
+    fun copyTextToSystem(text: String) {
+        if (text.isEmpty()) return
+        val safe = LineBuffer.safeSystemClipboardText(text)
+        lastCopiedSnippet = safe.text
+        recordClipboardHistory(safe.text)
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        runCatching {
+            cm?.setPrimaryClip(ClipData.newPlainText("textEd", safe.text))
+        }
+    }
+
+    fun insertAtSelection(snippet: String) {
+        if (readOnly) return
+        if (selectAllActive) {
+            val oldLines = docLines.toList()
+            val inserted = LineBuffer.splitNormalizedLines(snippet)
+            docLines.clear()
+            docLines.addAll(inserted)
+            byteSize = snippet.length.toLong()
+            pushPatch(
+                LineEditPatch(
+                    startLine = 0,
+                    oldLines = oldLines,
+                    newLines = inserted,
+                    oldLineIndex = 0,
+                    oldCol = 0,
+                    newLineIndex = inserted.lastIndex,
+                    newCol = inserted.last().length,
+                )
+            )
+            activateLine(inserted.lastIndex, inserted.last().length, requestFocus = true)
+            return
+        }
+        val sel = activeLineField.selection
+        val text = activeLineField.text
+        val start = sel.min.coerceIn(0, text.length)
+        val end = sel.max.coerceIn(start, text.length)
+        val nextText = text.replaceRange(start, end, snippet)
+        applyLineEdit(TextFieldValue(nextText, selection = TextRange(start + snippet.length)))
+    }
+
+    fun copySelection() {
+        if (selectAllActive) {
+            copyTextToSystem(LineBuffer.joinLines(docLines.toList(), lineBreak))
+            return
+        }
+        val sel = activeLineField.selection
+        val text = docLines.getOrElse(activeLineIndex) { "" }
+        val selected = if (!sel.collapsed) {
+            text.substring(sel.min.coerceIn(0, text.length), sel.max.coerceIn(0, text.length))
+        } else {
+            text
+        }
+        if (selected.isNotEmpty()) {
+            copyTextToSystem(selected)
+        }
+    }
+
+    fun cutSelection() {
+        if (readOnly) return
+        if (selectAllActive) {
+            copyTextToSystem(LineBuffer.joinLines(docLines.toList(), lineBreak))
+            val oldLines = docLines.toList()
+            docLines.clear()
+            docLines.add("")
+            byteSize = 0L
+            pushPatch(LineEditPatch(0, oldLines, listOf(""), activeLineIndex, 0, 0, 0))
+            activateLine(0, 0, requestFocus = true)
+            return
+        }
+        val sel = activeLineField.selection
+        val text = activeLineField.text
+        if (!sel.collapsed) {
+            val s = sel.min.coerceIn(0, text.length)
+            val e = sel.max.coerceIn(s, text.length)
+            copyTextToSystem(text.substring(s, e))
+            applyLineEdit(TextFieldValue(text.removeRange(s, e), selection = TextRange(s)))
+        } else if (text.isNotEmpty()) {
+            copyTextToSystem(text)
+            applyLineEdit(TextFieldValue("", selection = TextRange(0)))
+        }
+    }
+
+    fun pasteAtCursor() {
+        if (readOnly) return
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        val fromSystem = runCatching {
+            cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+        }.getOrDefault("")
+        val payload = fromSystem.ifEmpty { lastCopiedSnippet }
+        if (payload.isEmpty()) return
+        insertAtSelection(payload)
+    }
+
+    fun jumpToMatch(targetIndex: Int) {
+        val matches = searchResult?.matches ?: return
+        if (matches.isEmpty()) return
+        val wrapped = ((targetIndex % matches.size) + matches.size) % matches.size
+        activeMatchIndex = wrapped
+        val match = matches[wrapped]
+        activateLine(match.lineIndex, match.startCol, requestFocus = false)
+        val lineText = docLines.getOrElse(match.lineIndex) { "" }
+        activeLineField = TextFieldValue(
+            lineText,
+            selection = TextRange(
+                match.startCol.coerceIn(0, lineText.length),
+                match.endCol.coerceIn(0, lineText.length),
+            ),
+        )
+        scope.launch { lazyListState.scrollToItem(match.lineIndex) }
+    }
+
+    LaunchedEffect(incomingUri) {
+        val uri = incomingUri ?: return@LaunchedEffect
+        requestOpenUri(uri)
+        onConsumeIncomingUri()
+    }
+
+    LaunchedEffect(preferences.toolbarMode) {
+        if (preferences.toolbarMode != ToolbarMode.HIDDEN) {
+            lastVisibleToolbarMode = preferences.toolbarMode
+        }
+    }
+
+    val viewportBg = if (preferences.viewportThemeMode == ViewportThemeMode.CUSTOM) {
+        parseHexColor(preferences.customBgHex, MaterialTheme.colorScheme.surfaceContainerLowest)
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerLowest
+    }
+    val viewportFg = if (preferences.viewportThemeMode == ViewportThemeMode.CUSTOM) {
+        parseHexColor(preferences.customFgHex, MaterialTheme.colorScheme.onSurface)
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
+    val selectionAccent = if (preferences.viewportThemeMode == ViewportThemeMode.CUSTOM) {
+        parseHexColor(preferences.customSelectionHex, MaterialTheme.colorScheme.primary)
+    } else {
+        MaterialTheme.colorScheme.primary
+    }
+    val selectionColors = remember(selectionAccent) {
+        TextSelectionColors(
+            handleColor = selectionAccent,
+            backgroundColor = selectionAccent.copy(alpha = 0.28f),
+        )
+    }
+    val editorFontFamily = when (preferences.fontFamily) {
+        ViewportFont.SANS -> FontFamily.SansSerif
+        ViewportFont.MONO -> FontFamily.Monospace
+        ViewportFont.SERIF -> FontFamily.Serif
+    }
+
+    val handleToolbarAction: (ToolbarActionId) -> Unit = { action ->
+        when (action) {
+            ToolbarActionId.UNDO -> undoEdit()
+            ToolbarActionId.REDO -> redoEdit()
+            ToolbarActionId.TAB -> insertAtSelection(preferences.tabMode.text)
+            ToolbarActionId.SELECT -> selectMode = !selectMode
+            ToolbarActionId.SELECT_ALL -> selectAllActive = !selectAllActive
+            ToolbarActionId.FIND -> findOpen = !findOpen
+            ToolbarActionId.CLIPBOARD -> scope.launch { drawerState.open() }
+            ToolbarActionId.WRAP -> {
+                onUpdatePreferences(preferences.copy(wordWrap = !preferences.wordWrap))
+            }
+            ToolbarActionId.CUT -> cutSelection()
+            ToolbarActionId.COPY -> copySelection()
+            ToolbarActionId.PASTE -> pasteAtCursor()
+            ToolbarActionId.SAVE -> saveCurrent()
+            ToolbarActionId.COLLAPSE -> {
+                lastVisibleToolbarMode = preferences.toolbarMode
+                onUpdatePreferences(preferences.copy(toolbarMode = ToolbarMode.HIDDEN))
+            }
+        }
+    }
+
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        drawerContent = {
+            ClipboardDrawerContent(
+                items = clipboardItems.toList(),
+                historyEnabled = preferences.saveClipboardHistory,
+                onToggleHistory = { enabled ->
+                    onUpdatePreferences(preferences.copy(saveClipboardHistory = enabled))
+                },
+                onInsert = { snippet -> insertAtSelection(snippet) },
+                onCopy = { snippet -> copyTextToSystem(snippet) },
+                onTogglePin = { id ->
+                    val updated = clipboardItems.map {
+                        if (it.id == id) it.copy(pinned = !it.pinned) else it
+                    }
+                    clipboardItems.clear()
+                    clipboardItems.addAll(updated)
+                    store.savePinnedClipboard(updated)
+                },
+                onDelete = { id ->
+                    clipboardItems.removeAll { it.id == id }
+                    store.savePinnedClipboard(clipboardItems.toList())
+                },
+                onClearUnpinned = {
+                    clipboardItems.removeAll { !it.pinned }
+                    store.savePinnedClipboard(clipboardItems.toList())
+                },
+                onClose = { scope.launch { drawerState.close() } },
+            )
+        },
+    ) {
+        Scaffold(
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            topBar = {
+                TopAppBar(
+                    title = {
+                        Text(
+                            text = (if (isDirty) "*" else "") + (if (isUntitled) "textEd" else fileName),
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    ),
+                    actions = {
+                        if (preferences.toolbarMode == ToolbarMode.HIDDEN) {
+                            IconButton(onClick = {
+                                onUpdatePreferences(preferences.copy(toolbarMode = lastVisibleToolbarMode))
+                            }) {
+                                Icon(AppIcons.KeyboardArrowUp, contentDescription = "Show toolbar")
+                            }
+                        }
+                        Box {
+                            IconButton(onClick = {
+                                menuView = MenuView.ROOT
+                                menuExpanded = true
+                            }) {
+                                Icon(AppIcons.MoreVert, contentDescription = "More options")
+                            }
+                            DropdownMenu(
+                                expanded = menuExpanded,
+                                onDismissRequest = {
+                                    menuExpanded = false
+                                    menuView = MenuView.ROOT
+                                },
+                                containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                shape = RoundedCornerShape(18.dp),
+                            ) {
+                                when (menuView) {
+                                    MenuView.ROOT -> {
+                                        DropdownMenuItem(
+                                            text = { Text("File") },
+                                            leadingIcon = { Icon(AppIcons.FolderOpen, contentDescription = null) },
+                                            trailingIcon = { Icon(AppIcons.ChevronRight, contentDescription = null) },
+                                            onClick = { menuView = MenuView.FILE },
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Edit") },
+                                            leadingIcon = { Icon(AppIcons.Edit, contentDescription = null) },
+                                            trailingIcon = { Icon(AppIcons.ChevronRight, contentDescription = null) },
+                                            onClick = { menuView = MenuView.EDIT },
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Go to line") },
+                                            leadingIcon = { Icon(AppIcons.Tag, contentDescription = null) },
+                                            onClick = {
+                                                menuExpanded = false
+                                                showGoToLine = true
+                                            },
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Search") },
+                                            leadingIcon = { Icon(AppIcons.Search, contentDescription = null) },
+                                            onClick = {
+                                                menuExpanded = false
+                                                findOpen = true
+                                            },
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Read only") },
+                                            leadingIcon = {
+                                                Icon(
+                                                    if (readOnly) AppIcons.Lock else AppIcons.LockOpen,
+                                                    contentDescription = null,
+                                                )
+                                            },
+                                            trailingIcon = {
+                                                if (readOnly) Icon(AppIcons.Check, contentDescription = null)
+                                            },
+                                            onClick = {
+                                                readOnly = !readOnly
+                                                largeBannerDismissed = false
+                                                menuExpanded = false
+                                            },
+                                        )
+                                        HorizontalDivider()
+                                        DropdownMenuItem(
+                                            text = { Text("Preferences") },
+                                            leadingIcon = { Icon(AppIcons.Tune, contentDescription = null) },
+                                            onClick = {
+                                                menuExpanded = false
+                                                showPreferences = true
+                                            },
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Info") },
+                                            leadingIcon = { Icon(AppIcons.Info, contentDescription = null) },
+                                            onClick = {
+                                                menuExpanded = false
+                                                showInfo = true
+                                            },
+                                        )
+                                    }
+
+                                    MenuView.FILE -> {
+                                        DropdownMenuItem(
+                                            text = { Text("File", fontWeight = FontWeight.SemiBold) },
+                                            leadingIcon = { Icon(AppIcons.ArrowBack, contentDescription = "Back") },
+                                            onClick = { menuView = MenuView.ROOT },
+                                        )
+                                        HorizontalDivider()
+                                        DropdownMenuItem(
+                                            text = { Text("History") },
+                                            leadingIcon = { Icon(AppIcons.History, contentDescription = null) },
+                                            onClick = {
+                                                menuExpanded = false
+                                                showHistory = true
+                                            },
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Save") },
+                                            leadingIcon = { Icon(AppIcons.Save, contentDescription = null) },
+                                            enabled = !readOnly,
+                                            onClick = {
+                                                menuExpanded = false
+                                                saveCurrent()
+                                            },
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Save as") },
+                                            leadingIcon = { Icon(AppIcons.SaveAs, contentDescription = null) },
+                                            onClick = {
+                                                menuExpanded = false
+                                                saveAsLauncher.launch(if (isUntitled) "untitled.txt" else fileName)
+                                            },
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Open") },
+                                            leadingIcon = { Icon(AppIcons.FolderOpen, contentDescription = null) },
+                                            onClick = {
+                                                menuExpanded = false
+                                                requestGuarded(PendingGuardAction.OpenPicker)
+                                            },
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("New") },
+                                            leadingIcon = { Icon(AppIcons.NoteAdd, contentDescription = null) },
+                                            onClick = {
+                                                menuExpanded = false
+                                                requestGuarded(PendingGuardAction.NewFile)
+                                            },
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Properties") },
+                                            leadingIcon = { Icon(AppIcons.Description, contentDescription = null) },
+                                            onClick = {
+                                                menuExpanded = false
+                                                showProperties = true
+                                            },
+                                        )
+                                    }
+
+                                    MenuView.EDIT -> {
+                                        DropdownMenuItem(
+                                            text = { Text("Edit", fontWeight = FontWeight.SemiBold) },
+                                            leadingIcon = { Icon(AppIcons.ArrowBack, contentDescription = "Back") },
+                                            onClick = { menuView = MenuView.ROOT },
+                                        )
+                                        HorizontalDivider()
+                                        DropdownMenuItem(
+                                            text = { Text("Select all") },
+                                            leadingIcon = { Icon(AppIcons.SelectAll, contentDescription = null) },
+                                            onClick = {
+                                                menuExpanded = false
+                                                selectAllActive = true
+                                            },
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Unselect all") },
+                                            leadingIcon = { Icon(AppIcons.Deselect, contentDescription = null) },
+                                            onClick = {
+                                                menuExpanded = false
+                                                selectAllActive = false
+                                                activeLineField = activeLineField.copy(
+                                                    selection = TextRange(activeLineField.selection.end)
+                                                )
+                                            },
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Copy") },
+                                            leadingIcon = { Icon(AppIcons.ContentCopy, contentDescription = null) },
+                                            onClick = {
+                                                menuExpanded = false
+                                                copySelection()
+                                            },
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Cut") },
+                                            leadingIcon = { Icon(AppIcons.ContentCut, contentDescription = null) },
+                                            enabled = !readOnly,
+                                            onClick = {
+                                                menuExpanded = false
+                                                cutSelection()
+                                            },
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Paste") },
+                                            leadingIcon = { Icon(AppIcons.ContentPaste, contentDescription = null) },
+                                            enabled = !readOnly,
+                                            onClick = {
+                                                menuExpanded = false
+                                                pasteAtCursor()
+                                            },
+                                        )
+                                        HorizontalDivider()
+                                        DropdownMenuItem(
+                                            text = { Text("Character code (${encoding.label})") },
+                                            leadingIcon = { Icon(AppIcons.Code, contentDescription = null) },
+                                            onClick = {
+                                                menuExpanded = false
+                                                showEncoding = true
+                                            },
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Line breaks (${lineBreak.label})") },
+                                            leadingIcon = { Icon(AppIcons.SwapVert, contentDescription = null) },
+                                            onClick = {
+                                                menuExpanded = false
+                                                showLineBreak = true
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    },
+                )
+            },
+        ) { innerPadding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .imePadding()
+                    .navigationBarsPadding(),
+            ) {
+                if (isBusy) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+
+                if (!largeBannerDismissed && (isLargeFile || readOnly)) {
+                    Surface(
+                        color = if (readOnly) MaterialTheme.colorScheme.secondaryContainer
+                        else MaterialTheme.colorScheme.tertiaryContainer,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = if (isLargeFile) "Large file · Wrap & highlighting paused" else "Read only mode",
+                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
+                                color = if (readOnly) MaterialTheme.colorScheme.onSecondaryContainer
+                                else MaterialTheme.colorScheme.onTertiaryContainer,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IconButton(
+                                onClick = { largeBannerDismissed = true },
+                                modifier = Modifier.size(28.dp),
+                            ) {
+                                Icon(
+                                    AppIcons.Close,
+                                    contentDescription = "Dismiss notice",
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (findOpen) {
+                    FindReplaceBar(
+                        findQuery = findQuery,
+                        replaceQuery = replaceQuery,
+                        replaceOpen = replaceOpen,
+                        caseSensitive = caseSensitive,
+                        wholeWord = wholeWord,
+                        useRegex = useRegex,
+                        matchCount = searchResult?.matches?.size ?: 0,
+                        activeMatchIndex = activeMatchIndex,
+                        error = searchResult?.error,
+                        readOnly = readOnly,
+                        onFindQueryChange = {
+                            findQuery = it
+                            activeMatchIndex = 0
+                        },
+                        onReplaceQueryChange = { replaceQuery = it },
+                        onToggleReplace = { replaceOpen = !replaceOpen },
+                        onToggleCase = { caseSensitive = !caseSensitive },
+                        onToggleWholeWord = { wholeWord = !wholeWord },
+                        onToggleRegex = { useRegex = !useRegex },
+                        onPrev = { jumpToMatch(activeMatchIndex - 1) },
+                        onNext = { jumpToMatch(activeMatchIndex + 1) },
+                        onReplaceOne = {
+                            val match = searchResult?.matches?.getOrNull(activeMatchIndex)
+                            if (!readOnly && match != null) {
+                                val line = docLines.getOrElse(match.lineIndex) { "" }
+                                if (match.endCol <= line.length) {
+                                    val updated = line.replaceRange(match.startCol, match.endCol, replaceQuery)
+                                    docLines[match.lineIndex] = updated
+                                    byteSize = (byteSize + (replaceQuery.length - (match.endCol - match.startCol))).coerceAtLeast(0L)
+                                    pushPatch(
+                                        LineEditPatch(
+                                            startLine = match.lineIndex,
+                                            oldLines = listOf(line),
+                                            newLines = listOf(updated),
+                                            oldLineIndex = match.lineIndex,
+                                            oldCol = match.startCol,
+                                            newLineIndex = match.lineIndex,
+                                            newCol = match.startCol + replaceQuery.length,
+                                        )
+                                    )
+                                    activateLine(match.lineIndex, match.startCol + replaceQuery.length, requestFocus = false)
+                                }
+                            }
+                        },
+                        onReplaceAll = {
+                            if (!readOnly && findQuery.isNotEmpty()) {
+                                val snapshot = docLines.toList()
+                                scope.launch {
+                                    isBusy = true
+                                    val (replaced, count) = withContext(Dispatchers.Default) {
+                                        LineBuffer.replaceAll(
+                                            snapshot,
+                                            findQuery,
+                                            replaceQuery,
+                                            caseSensitive,
+                                            wholeWord,
+                                            useRegex,
+                                        )
+                                    }
+                                    isBusy = false
+                                    if (count > 0) {
+                                        docLines.clear()
+                                        docLines.addAll(replaced)
+                                        pushPatch(
+                                            LineEditPatch(
+                                                startLine = 0,
+                                                oldLines = snapshot,
+                                                newLines = replaced,
+                                                oldLineIndex = activeLineIndex,
+                                                oldCol = 0,
+                                                newLineIndex = activeLineIndex.coerceIn(0, replaced.lastIndex),
+                                                newCol = 0,
+                                            )
+                                        )
+                                        activateLine(activeLineIndex, 0, requestFocus = false)
+                                    }
+                                }
+                            }
+                        },
+                        onClose = {
+                            findOpen = false
+                            replaceOpen = false
+                        },
+                    )
+                }
+
+                val effectiveWrap = preferences.wordWrap && !isLargeFile
+                val textStyle = TextStyle(
+                    color = viewportFg,
+                    fontFamily = editorFontFamily,
+                    fontSize = preferences.fontSizeSp.sp,
+                    lineHeight = (preferences.fontSizeSp * preferences.lineHeight).sp,
+                )
+                val gutterFontSizeSp = (preferences.fontSizeSp - 2).coerceAtLeast(10)
+                val gutterDigits = lineCount.toString().length.coerceAtLeast(2)
+                val gutterWidthDp = (gutterDigits * gutterFontSizeSp * 0.65f + 10f).dp
+                val activeRowBg = selectionAccent.copy(alpha = 0.08f)
+                val selectAllBg = selectionAccent.copy(alpha = 0.24f)
+                val emptyTapInteraction = remember { MutableInteractionSource() }
+
+                // Virtualized LazyColumn viewport: only visible lines are measured/rendered,
+                // keeping 1 MB–50 MB+ files fast and memory-safe.
+                CompositionLocalProvider(LocalTextSelectionColors provides selectionColors) {
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .background(viewportBg),
+                    ) {
+                        val minViewportHeight = maxHeight
+                        LazyColumn(
+                            state = lazyListState,
+                            contentPadding = PaddingValues(
+                                top = 6.dp,
+                                bottom = if (preferences.toolbarMode == ToolbarMode.FLOATING) 82.dp else 20.dp,
+                            ),
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
+                            itemsIndexed(items = docLines) { idx, line ->
+                                val isActive = idx == activeLineIndex
+                                val rowBg = when {
+                                    selectAllActive -> selectAllBg
+                                    isActive -> activeRowBg
+                                    else -> viewportBg
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(rowBg)
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                        ) {
+                                            activateLine(idx, line.length, requestFocus = !readOnly)
+                                        },
+                                    verticalAlignment = Alignment.Top,
+                                ) {
+                                    if (preferences.showLineNumbers) {
+                                        Box(
+                                            modifier = Modifier
+                                                .width(gutterWidthDp)
+                                                .padding(start = 4.dp, end = 6.dp),
+                                            contentAlignment = Alignment.TopEnd,
+                                        ) {
+                                            Text(
+                                                text = (idx + 1).toString(),
+                                                style = textStyle.copy(
+                                                    fontSize = gutterFontSizeSp.sp,
+                                                    fontFamily = FontFamily.Monospace,
+                                                    color = viewportFg.copy(alpha = if (isActive) 0.78f else 0.45f),
+                                                    textAlign = TextAlign.End,
+                                                ),
+                                                maxLines = 1,
+                                                softWrap = false,
+                                            )
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .width(1.dp)
+                                                .height((preferences.fontSizeSp * preferences.lineHeight).dp)
+                                                .background(viewportFg.copy(alpha = 0.08f)),
+                                        )
+                                    }
+
+                                    val contentMod = Modifier
+                                        .weight(1f)
+                                        .let { if (effectiveWrap) it else it.horizontalScroll(hScroll) }
+                                        .padding(
+                                            start = if (preferences.showLineNumbers) 6.dp else 12.dp,
+                                            end = 12.dp,
+                                        )
+
+                                    if (isActive && !readOnly) {
+                                        BasicTextField(
+                                            value = activeLineField,
+                                            onValueChange = { next -> applyLineEdit(next) },
+                                            textStyle = textStyle,
+                                            cursorBrush = SolidColor(selectionAccent),
+                                            singleLine = !effectiveWrap,
+                                            modifier = contentMod
+                                                .focusRequester(activeFocusRequester)
+                                                .onPreviewKeyEvent { ev ->
+                                                    if (
+                                                        ev.type == KeyEventType.KeyDown &&
+                                                        ev.key == Key.Backspace &&
+                                                        activeLineField.selection.collapsed &&
+                                                        activeLineField.selection.start == 0 &&
+                                                        activeLineIndex > 0
+                                                    ) {
+                                                        mergeCurrentLineUp()
+                                                        true
+                                                    } else {
+                                                        false
+                                                    }
+                                                },
+                                            decorationBox = { inner ->
+                                                Box {
+                                                    if (docLines.size == 1 && activeLineField.text.isEmpty()) {
+                                                        Text(
+                                                            text = "Tap to start typing…",
+                                                            style = textStyle.copy(color = viewportFg.copy(alpha = 0.38f)),
+                                                        )
+                                                    }
+                                                    inner()
+                                                }
+                                            },
+                                        )
+                                    } else {
+                                        val rendered = if (line.length > MAX_RENDERED_LINE_CHARS) {
+                                            line.substring(0, MAX_RENDERED_LINE_CHARS) + "…"
+                                        } else {
+                                            line.ifEmpty { " " }
+                                        }
+                                        Text(
+                                            text = rendered,
+                                            style = textStyle,
+                                            softWrap = effectiveWrap,
+                                            maxLines = if (effectiveWrap) Int.MAX_VALUE else 1,
+                                            overflow = TextOverflow.Clip,
+                                            modifier = contentMod,
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Generous empty tap area below the last line so blank/short pages start editing immediately.
+                            item {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height((minViewportHeight * 0.55f).coerceAtLeast(160.dp))
+                                        .clickable(
+                                            interactionSource = emptyTapInteraction,
+                                            indication = null,
+                                        ) {
+                                            val last = (docLines.size - 1).coerceAtLeast(0)
+                                            activateLine(last, docLines.getOrElse(last) { "" }.length, requestFocus = !readOnly)
+                                        },
+                                )
+                            }
+                        }
+
+                        if (preferences.toolbarMode == ToolbarMode.FLOATING) {
+                            Surface(
+                                shape = RoundedCornerShape(28.dp),
+                                shadowElevation = 6.dp,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                            ) {
+                                DynamicEditorToolbar(
+                                    order = preferences.toolbarOrder,
+                                    enabled = preferences.enabledToolbarActions,
+                                    canUndo = undoPatches.isNotEmpty(),
+                                    canRedo = redoPatches.isNotEmpty(),
+                                    tabLabel = preferences.tabMode.shortLabel,
+                                    selectMode = selectMode,
+                                    wordWrap = preferences.wordWrap,
+                                    readOnly = readOnly,
+                                    floating = true,
+                                    onAction = handleToolbarAction,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Clickable Status Bar (always visible below viewport & floating toolbar)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Ln $cursorLine, Col $cursorCol",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.clickable { showGoToLine = true },
+                        )
+                        Text("·", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            text = if (selectAllActive) "All selected" else TextDocumentEngine.formatBytes(byteSize),
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = encoding.label,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.clickable { showEncoding = true },
+                        )
+                        Text("·", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            text = lineBreak.label,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.clickable { showLineBreak = true },
+                        )
+                    }
+                }
+
+                if (preferences.toolbarMode == ToolbarMode.DOCKED) {
+                    DynamicEditorToolbar(
+                        order = preferences.toolbarOrder,
+                        enabled = preferences.enabledToolbarActions,
+                        canUndo = undoPatches.isNotEmpty(),
+                        canRedo = redoPatches.isNotEmpty(),
+                        tabLabel = preferences.tabMode.shortLabel,
+                        selectMode = selectMode,
+                        wordWrap = preferences.wordWrap,
+                        readOnly = readOnly,
+                        onAction = handleToolbarAction,
+                    )
+                }
+            }
+        }
+    }
+
+    if (showStoragePrompt) {
+        StoragePermissionDialog(
+            onAllow = {
+                showStoragePrompt = false
+                requestStoragePermission()
+            },
+            onDismiss = {
+                showStoragePrompt = false
+                onUpdatePreferences(preferences.copy(storagePromptSeen = true))
+            },
+        )
+    }
+
+    if (showPreferences) {
+        PreferencesSheet(
+            preferences = preferences,
+            hasStoragePermission = hasStoragePermission,
+            onRequestStoragePermission = { requestStoragePermission() },
+            onUpdate = onUpdatePreferences,
+            onDismiss = { showPreferences = false },
+        )
+    }
+
+    if (showHistory) {
+        HistoryDialog(
+            items = recentFiles.toList(),
+            onOpen = { entry -> requestGuarded(PendingGuardAction.OpenRecent(entry)) },
+            onTogglePin = { uriStr ->
+                val updated = recentFiles.map {
+                    if (it.uriString == uriStr) it.copy(pinned = !it.pinned) else it
+                }
+                recentFiles.clear()
+                recentFiles.addAll(updated)
+                store.saveRecentFiles(updated)
+            },
+            onRemove = { uriStr ->
+                recentFiles.removeAll { it.uriString == uriStr }
+                store.saveRecentFiles(recentFiles.toList())
+            },
+            onClearAll = {
+                recentFiles.clear()
+                store.saveRecentFiles(emptyList())
+            },
+            onDismiss = { showHistory = false },
+        )
+    }
+
+    if (showProperties) {
+        PropertiesDialog(
+            fileName = if (isUntitled) "textEd (unsaved)" else fileName,
+            uriLabel = fileUri?.toString() ?: "Not saved yet",
+            byteSize = byteSize,
+            lineCount = lineCount,
+            wordCount = propWordCount.toInt(),
+            charCount = propCharCount.toInt(),
+            encoding = encoding,
+            lineBreak = lineBreak,
+            onDismiss = { showProperties = false },
+        )
+    }
+
+    if (showEncoding) {
+        EncodingDialog(
+            current = encoding,
+            onSelect = { nextEnc, reopen ->
+                encoding = nextEnc
+                val uri = fileUri
+                if (reopen && uri != null) {
+                    loadUri(uri, fileName, openReadOnly = readOnly, initialLine = cursorLine, forcedEncoding = nextEnc)
+                }
+            },
+            onDismiss = { showEncoding = false },
+        )
+    }
+
+    if (showLineBreak) {
+        LineBreakDialog(
+            current = lineBreak,
+            onSelect = { nextLb -> lineBreak = nextLb },
+            onDismiss = { showLineBreak = false },
+        )
+    }
+
+    if (showGoToLine) {
+        GoToLineDialog(
+            maxLine = lineCount,
+            currentLine = cursorLine,
+            onJump = { line ->
+                val idx = (line - 1).coerceIn(0, (docLines.size - 1).coerceAtLeast(0))
+                activateLine(idx, 0, requestFocus = false)
+                scope.launch { lazyListState.scrollToItem(idx) }
+            },
+            onDismiss = { showGoToLine = false },
+        )
+    }
+
+    if (showHelp) {
+        HelpDialog(onDismiss = { showHelp = false })
+    }
+
+    if (showInfo) {
+        InfoDialog(
+            onOpenHelp = {
+                showInfo = false
+                showHelp = true
+            },
+            onDismiss = { showInfo = false },
+        )
+    }
+
+    pendingLargeFile?.let { pending ->
+        VeryLargeFileDialog(
+            fileName = pending.name,
+            byteSize = pending.byteSize,
+            onReadOnly = {
+                pendingLargeFile = null
+                loadUri(pending.uri, pending.name, openReadOnly = true)
+            },
+            onEditAnyway = {
+                pendingLargeFile = null
+                loadUri(pending.uri, pending.name, openReadOnly = false)
+            },
+            onCancel = { pendingLargeFile = null },
+        )
+    }
+
+    pendingGuardAction?.let { action ->
+        UnsavedChangesDialog(
+            fileName = if (isUntitled) "textEd" else fileName,
+            quitting = action is PendingGuardAction.QuitApp,
+            onSaveAndContinue = {
+                pendingGuardAction = null
+                saveCurrent(onSuccess = { executeGuardAction(action) })
+            },
+            onDiscardAndContinue = {
+                pendingGuardAction = null
+                executeGuardAction(action)
+            },
+            onCancel = { pendingGuardAction = null },
+        )
+    }
+}
+
+@Composable
+private fun FindReplaceBar(
+    findQuery: String,
+    replaceQuery: String,
+    replaceOpen: Boolean,
+    caseSensitive: Boolean,
+    wholeWord: Boolean,
+    useRegex: Boolean,
+    matchCount: Int,
+    activeMatchIndex: Int,
+    error: String?,
+    readOnly: Boolean,
+    onFindQueryChange: (String) -> Unit,
+    onReplaceQueryChange: (String) -> Unit,
+    onToggleReplace: () -> Unit,
+    onToggleCase: () -> Unit,
+    onToggleWholeWord: () -> Unit,
+    onToggleRegex: () -> Unit,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
+    onReplaceOne: () -> Unit,
+    onReplaceAll: () -> Unit,
+    onClose: () -> Unit,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                OutlinedTextField(
+                    value = findQuery,
+                    onValueChange = onFindQueryChange,
+                    placeholder = { Text("Search") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = if (error != null) "Err" else if (matchCount == 0) "0/0" else "${activeMatchIndex + 1}/$matchCount",
+                    fontSize = 12.sp,
+                    color = if (error != null) MaterialTheme.colorScheme.error
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                IconButton(onClick = onPrev, enabled = matchCount > 0, modifier = Modifier.size(34.dp)) {
+                    Icon(AppIcons.KeyboardArrowUp, contentDescription = "Previous match")
+                }
+                IconButton(onClick = onNext, enabled = matchCount > 0, modifier = Modifier.size(34.dp)) {
+                    Icon(AppIcons.KeyboardArrowDown, contentDescription = "Next match")
+                }
+                IconButton(onClick = onToggleReplace, modifier = Modifier.size(34.dp)) {
+                    Icon(AppIcons.FindReplace, contentDescription = "Toggle replace")
+                }
+                IconButton(onClick = onClose, modifier = Modifier.size(34.dp)) {
+                    Icon(AppIcons.Close, contentDescription = "Close search")
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                TextButton(onClick = onToggleCase) {
+                    Text(
+                        text = "Aa",
+                        fontWeight = if (caseSensitive) FontWeight.Bold else FontWeight.Normal,
+                        color = if (caseSensitive) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                TextButton(onClick = onToggleWholeWord) {
+                    Text(
+                        text = "Word",
+                        fontWeight = if (wholeWord) FontWeight.Bold else FontWeight.Normal,
+                        color = if (wholeWord) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                TextButton(onClick = onToggleRegex) {
+                    Text(
+                        text = ".*",
+                        fontWeight = if (useRegex) FontWeight.Bold else FontWeight.Normal,
+                        color = if (useRegex) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            if (replaceOpen) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    OutlinedTextField(
+                        value = replaceQuery,
+                        onValueChange = onReplaceQueryChange,
+                        placeholder = { Text("Replace") },
+                        singleLine = true,
+                        enabled = !readOnly,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = onReplaceOne, enabled = !readOnly && matchCount > 0) {
+                        Text("One")
+                    }
+                    TextButton(onClick = onReplaceAll, enabled = !readOnly && findQuery.isNotEmpty()) {
+                        Text("All")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DynamicEditorToolbar(
+    order: List<ToolbarActionId>,
+    enabled: Set<ToolbarActionId>,
+    canUndo: Boolean,
+    canRedo: Boolean,
+    tabLabel: String,
+    selectMode: Boolean,
+    wordWrap: Boolean,
+    readOnly: Boolean,
+    floating: Boolean = false,
+    onAction: (ToolbarActionId) -> Unit,
+) {
+    val visible = order.filter { it in enabled }
+    Row(
+        modifier = Modifier
+            .then(
+                if (floating) Modifier
+                else Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceContainer)
+            )
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = if (floating) 8.dp else 4.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        visible.forEach { action ->
+            val isEnabled = when (action) {
+                ToolbarActionId.UNDO -> canUndo && !readOnly
+                ToolbarActionId.REDO -> canRedo && !readOnly
+                ToolbarActionId.TAB, ToolbarActionId.CUT, ToolbarActionId.PASTE, ToolbarActionId.SAVE -> !readOnly
+                else -> true
+            }
+            val highlighted = (action == ToolbarActionId.WRAP && wordWrap) ||
+                (action == ToolbarActionId.SELECT && selectMode)
+
+            if (action == ToolbarActionId.TAB) {
+                TextButton(
+                    onClick = { onAction(action) },
+                    enabled = isEnabled,
+                    modifier = Modifier.height(48.dp),
+                ) {
+                    Text(tabLabel, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+            } else {
+                IconButton(
+                    onClick = { onAction(action) },
+                    enabled = isEnabled,
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Icon(
+                        imageVector = toolbarActionIcon(action),
+                        contentDescription = action.label,
+                        tint = when {
+                            !isEnabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.32f)
+                            highlighted -> MaterialTheme.colorScheme.primary
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
+            }
+        }
+    }
+}

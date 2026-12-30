@@ -1,0 +1,6 @@
+• First release of textEd
+• Clean offline editor ready for everyday notes and very large files
+• Find & Replace, Undo & Redo, Go to line, and handy Tab key
+• Saves a backup copy (~) next to your file on every save
+• Optional clipboard panel with pin support
+• Forest Sage fallback theme, Pure black dark mode, and customizable toolbar
