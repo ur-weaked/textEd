@@ -7,59 +7,204 @@ import wkd.texted.app.engine.ClipboardEntry
 import wkd.texted.app.ui.theme.AppPalette
 import wkd.texted.app.ui.theme.ThemeMode
 
-enum class ToolbarMode {
-    DOCKED,
-    FLOATING,
-    HIDDEN,
+enum class ToolbarMode(val label: String) {
+    DOCKED("Docked"),
+    FLOATING("Floating"),
+    HIDDEN("Hidden"),
 }
 
+enum class ViewportFont(val label: String) {
+    SANS("Sans"),
+    MONO("Mono"),
+    SERIF("Serif"),
+}
+
+enum class TabMode(val label: String, val shortLabel: String, val text: String) {
+    TAB("Hard Tab", "Tab", "\t"),
+    SPACES_2("2 spaces", "2sp", "  "),
+    SPACES_4("4 spaces", "4sp", "    "),
+}
+
+enum class ViewportThemeMode(val label: String) {
+    FOLLOW("Follow app theme"),
+    CUSTOM("Custom"),
+}
+
+enum class ToolbarActionId(val label: String, val defaultEnabled: Boolean) {
+    UNDO("Undo", true),
+    REDO("Redo", true),
+    TAB("Tab", true),
+    SELECT("Select", true),
+    SELECT_ALL("Select all", true),
+    FIND("Find", true),
+    CLIPBOARD("Clipboard", true),
+    WRAP("Word wrap", true),
+    CUT("Cut", false),
+    COPY("Copy", false),
+    PASTE("Paste", false),
+    SAVE("Save", false),
+    COLLAPSE("Hide bar", true),
+}
+
+data class RecentFileEntry(
+    val uriString: String,
+    val name: String,
+    val encoding: String,
+    val lineBreak: String,
+    val byteSize: Long,
+    val lastLine: Int = 1,
+    val pinned: Boolean = false,
+    val lastOpenedMillis: Long = System.currentTimeMillis(),
+)
+
 data class EditorPreferences(
+    // App tab
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val pureBlack: Boolean = false,
     val palette: AppPalette = AppPalette.DEFAULT,
-    val wordWrap: Boolean = true,
-    val showLineNumbers: Boolean = true,
     val autoBackup: Boolean = true,
+    // Viewport tab
+    val viewportThemeMode: ViewportThemeMode = ViewportThemeMode.FOLLOW,
+    val customBgHex: String = "#F8FAFC",
+    val customFgHex: String = "#1D2433",
+    val customSelectionHex: String = "#2E5D4B",
+    val fontFamily: ViewportFont = ViewportFont.MONO,
+    val fontSizeSp: Int = 13,
+    val lineHeight: Float = 1.55f,
+    val showLineNumbers: Boolean = true,
+    val wordWrap: Boolean = true,
+    val syntaxColoring: Boolean = true,
+    val tabMode: TabMode = TabMode.SPACES_2,
+    // Toolbar tab
     val toolbarMode: ToolbarMode = ToolbarMode.DOCKED,
+    val toolbarOrder: List<ToolbarActionId> = ToolbarActionId.entries,
+    val enabledToolbarActions: Set<ToolbarActionId> =
+        ToolbarActionId.entries.filter { it.defaultEnabled }.toSet(),
+    // Clipboard privacy
     val saveClipboardHistory: Boolean = false,
 )
 
 /**
  * Lightweight offline preferences store.
- * Only pinned clipboard snippets are written to disk; unpinned snippets live in memory
- * and clear automatically when the app exits.
+ * - Stores App, Viewport, and Toolbar preferences.
+ * - Stores recent file history metadata (URIs only, never file contents).
+ * - Persists ONLY pinned clipboard snippets; unpinned items clear on exit.
  */
 class PreferencesStore(context: Context) {
     private val prefs = context.getSharedPreferences("texted_prefs", Context.MODE_PRIVATE)
 
-    fun load(): EditorPreferences = EditorPreferences(
-        themeMode = runCatching {
-            ThemeMode.valueOf(prefs.getString("theme_mode", ThemeMode.SYSTEM.name)!!)
-        }.getOrDefault(ThemeMode.SYSTEM),
-        pureBlack = prefs.getBoolean("pure_black", false),
-        palette = runCatching {
-            AppPalette.valueOf(prefs.getString("palette", AppPalette.DEFAULT.name)!!)
-        }.getOrDefault(AppPalette.DEFAULT),
-        wordWrap = prefs.getBoolean("word_wrap", true),
-        showLineNumbers = prefs.getBoolean("show_line_numbers", true),
-        autoBackup = prefs.getBoolean("auto_backup", true),
-        toolbarMode = runCatching {
-            ToolbarMode.valueOf(prefs.getString("toolbar_mode", ToolbarMode.DOCKED.name)!!)
-        }.getOrDefault(ToolbarMode.DOCKED),
-        saveClipboardHistory = prefs.getBoolean("save_clipboard_history", false),
-    )
+    fun load(): EditorPreferences {
+        val defaultOrder = ToolbarActionId.entries
+        val storedOrder = prefs.getString("toolbar_order", null)
+            ?.split(",")
+            ?.mapNotNull { token -> runCatching { ToolbarActionId.valueOf(token) }.getOrNull() }
+            ?.distinct()
+            .orEmpty()
+        val fullOrder = if (storedOrder.isEmpty()) {
+            defaultOrder
+        } else {
+            storedOrder + defaultOrder.filterNot { it in storedOrder }
+        }
+
+        val defaultEnabled = defaultOrder.filter { it.defaultEnabled }.toSet()
+        val storedEnabled = prefs.getString("toolbar_enabled", null)
+            ?.split(",")
+            ?.mapNotNull { token -> runCatching { ToolbarActionId.valueOf(token) }.getOrNull() }
+            ?.toSet()
+
+        return EditorPreferences(
+            themeMode = enumOrDefault(prefs.getString("theme_mode", null), ThemeMode.SYSTEM),
+            pureBlack = prefs.getBoolean("pure_black", false),
+            palette = enumOrDefault(prefs.getString("palette", null), AppPalette.DEFAULT),
+            autoBackup = prefs.getBoolean("auto_backup", true),
+            viewportThemeMode = enumOrDefault(
+                prefs.getString("viewport_theme_mode", null),
+                ViewportThemeMode.FOLLOW,
+            ),
+            customBgHex = prefs.getString("custom_bg_hex", "#F8FAFC") ?: "#F8FAFC",
+            customFgHex = prefs.getString("custom_fg_hex", "#1D2433") ?: "#1D2433",
+            customSelectionHex = prefs.getString("custom_selection_hex", "#2E5D4B") ?: "#2E5D4B",
+            fontFamily = enumOrDefault(prefs.getString("font_family", null), ViewportFont.MONO),
+            fontSizeSp = prefs.getInt("font_size_sp", 13).coerceIn(10, 24),
+            lineHeight = prefs.getFloat("line_height", 1.55f).coerceIn(1.2f, 2.0f),
+            showLineNumbers = prefs.getBoolean("show_line_numbers", true),
+            wordWrap = prefs.getBoolean("word_wrap", true),
+            syntaxColoring = prefs.getBoolean("syntax_coloring", true),
+            tabMode = enumOrDefault(prefs.getString("tab_mode", null), TabMode.SPACES_2),
+            toolbarMode = enumOrDefault(prefs.getString("toolbar_mode", null), ToolbarMode.DOCKED),
+            toolbarOrder = fullOrder,
+            enabledToolbarActions = if (storedEnabled.isNullOrEmpty()) defaultEnabled else storedEnabled,
+            saveClipboardHistory = prefs.getBoolean("save_clipboard_history", false),
+        )
+    }
 
     fun save(value: EditorPreferences) {
         prefs.edit()
             .putString("theme_mode", value.themeMode.name)
             .putBoolean("pure_black", value.pureBlack)
             .putString("palette", value.palette.name)
-            .putBoolean("word_wrap", value.wordWrap)
-            .putBoolean("show_line_numbers", value.showLineNumbers)
             .putBoolean("auto_backup", value.autoBackup)
+            .putString("viewport_theme_mode", value.viewportThemeMode.name)
+            .putString("custom_bg_hex", value.customBgHex)
+            .putString("custom_fg_hex", value.customFgHex)
+            .putString("custom_selection_hex", value.customSelectionHex)
+            .putString("font_family", value.fontFamily.name)
+            .putInt("font_size_sp", value.fontSizeSp)
+            .putFloat("line_height", value.lineHeight)
+            .putBoolean("show_line_numbers", value.showLineNumbers)
+            .putBoolean("word_wrap", value.wordWrap)
+            .putBoolean("syntax_coloring", value.syntaxColoring)
+            .putString("tab_mode", value.tabMode.name)
             .putString("toolbar_mode", value.toolbarMode.name)
+            .putString("toolbar_order", value.toolbarOrder.joinToString(",") { it.name })
+            .putString("toolbar_enabled", value.enabledToolbarActions.joinToString(",") { it.name })
             .putBoolean("save_clipboard_history", value.saveClipboardHistory)
             .apply()
+    }
+
+    fun loadRecentFiles(): List<RecentFileEntry> {
+        val raw = prefs.getString("recent_files", null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    val uri = obj.optString("uriString")
+                    if (uri.isNotEmpty()) {
+                        add(
+                            RecentFileEntry(
+                                uriString = uri,
+                                name = obj.optString("name", "document.txt"),
+                                encoding = obj.optString("encoding", "UTF-8"),
+                                lineBreak = obj.optString("lineBreak", "LF"),
+                                byteSize = obj.optLong("byteSize", 0L),
+                                lastLine = obj.optInt("lastLine", 1),
+                                pinned = obj.optBoolean("pinned", false),
+                                lastOpenedMillis = obj.optLong("lastOpenedMillis", 0L),
+                            )
+                        )
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveRecentFiles(items: List<RecentFileEntry>) {
+        val arr = JSONArray()
+        items.take(40).forEach { item ->
+            arr.put(
+                JSONObject()
+                    .put("uriString", item.uriString)
+                    .put("name", item.name)
+                    .put("encoding", item.encoding)
+                    .put("lineBreak", item.lineBreak)
+                    .put("byteSize", item.byteSize)
+                    .put("lastLine", item.lastLine)
+                    .put("pinned", item.pinned)
+                    .put("lastOpenedMillis", item.lastOpenedMillis)
+            )
+        }
+        prefs.edit().putString("recent_files", arr.toString()).apply()
     }
 
     fun loadPinnedClipboard(): List<ClipboardEntry> {
@@ -98,5 +243,10 @@ class PreferencesStore(context: Context) {
             )
         }
         prefs.edit().putString("pinned_clipboard", arr.toString()).apply()
+    }
+
+    private fun <T : Enum<T>> enumOrDefault(raw: String?, fallback: T): T {
+        if (raw == null) return fallback
+        return fallback.declaringJavaClass.enumConstants?.firstOrNull { it.name == raw } ?: fallback
     }
 }

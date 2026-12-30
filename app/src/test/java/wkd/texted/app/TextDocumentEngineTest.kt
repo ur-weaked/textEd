@@ -2,6 +2,7 @@ package wkd.texted.app
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import wkd.texted.app.engine.ClipboardEntry
@@ -34,11 +35,11 @@ class TextDocumentEngineTest {
     }
 
     @Test
-    fun detectEncoding_recognizesBomsAndUtf8() {
-        assertEquals(
-            EncodingOption.UTF_8_BOM,
-            TextDocumentEngine.detectEncoding(byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte(), 0x41)),
-        )
+    fun detectEncoding_andEncodeBom_roundTrips() {
+        val utf8BomBytes = TextDocumentEngine.encodeText("hi", EncodingOption.UTF_8_BOM, LineBreakStyle.LF)
+        assertEquals(EncodingOption.UTF_8_BOM, TextDocumentEngine.detectEncoding(utf8BomBytes))
+        assertEquals("hi", TextDocumentEngine.decodeBytes(utf8BomBytes, EncodingOption.UTF_8_BOM))
+
         assertEquals(
             EncodingOption.UTF_16_LE,
             TextDocumentEngine.detectEncoding(byteArrayOf(0xFF.toByte(), 0xFE.toByte(), 0x41, 0x00)),
@@ -47,6 +48,27 @@ class TextDocumentEngineTest {
             EncodingOption.UTF_8,
             TextDocumentEngine.detectEncoding("hello".toByteArray(Charsets.UTF_8)),
         )
+    }
+
+    @Test
+    fun findMatches_supportsCaseWholeWordAndRegex() {
+        val res = TextDocumentEngine.findMatches("Foo foo food\nbar foo", "foo", caseSensitive = true, wholeWord = true)
+        assertNull(res.error)
+        assertEquals(2, res.matches.size)
+        assertEquals(0, res.matches[0].lineIndex)
+        assertEquals(1, res.matches[1].lineIndex)
+
+        val badRegex = TextDocumentEngine.findMatches("abc", "[unclosed", useRegex = true)
+        assertTrue(badRegex.error != null)
+    }
+
+    @Test
+    fun lineColAndWordHelpers_work() {
+        val sample = "hello world\nsecond line\nthird"
+        assertEquals(3, TextDocumentEngine.countLines(sample))
+        assertEquals(5, TextDocumentEngine.countWords(sample))
+        val offset = TextDocumentEngine.lineToOffset(sample, 2)
+        assertEquals(2 to 1, TextDocumentEngine.offsetToLineCol(sample, offset))
     }
 
     @Test
@@ -71,9 +93,19 @@ class TextDocumentEngineTest {
     }
 
     @Test
-    fun replaceAllSinglePass_replacesAllMatches() {
+    fun replaceAllSinglePass_supportsPlainAndWholeWord() {
         val (result, count) = TextDocumentEngine.replaceAllSinglePass("foo bar FOO baz", "foo", "qux", ignoreCase = true)
         assertEquals("qux bar qux baz", result)
         assertEquals(2, count)
+
+        val (ww, wwCount) = TextDocumentEngine.replaceAllSinglePass("foo food foo", "foo", "bar", wholeWord = true)
+        assertEquals("bar food bar", ww)
+        assertEquals(2, wwCount)
+    }
+
+    @Test
+    fun moveItem_reordersSafely() {
+        assertEquals(listOf("b", "c", "a"), TextDocumentEngine.moveItem(listOf("a", "b", "c"), 0, 2))
+        assertEquals(listOf("a", "b", "c"), TextDocumentEngine.moveItem(listOf("a", "b", "c"), -1, 2))
     }
 }

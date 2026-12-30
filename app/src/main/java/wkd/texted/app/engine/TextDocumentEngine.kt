@@ -1,6 +1,7 @@
 package wkd.texted.app.engine
 
 import java.nio.charset.Charset
+import java.util.regex.Pattern
 
 enum class FileTier {
     NORMAL,
@@ -37,11 +38,24 @@ data class ClampedSnippet(
     val truncated: Boolean,
 )
 
+data class SearchMatch(
+    val start: Int,
+    val end: Int,
+    val lineIndex: Int,
+)
+
+data class SearchResult(
+    val matches: List<SearchMatch>,
+    val truncated: Boolean = false,
+    val error: String? = null,
+)
+
 object TextDocumentEngine {
     const val LARGE_FILE_BYTES: Long = 10L * 1024L * 1024L
     const val VERY_LARGE_FILE_BYTES: Long = 200L * 1024L * 1024L
     const val CLIPBOARD_UNPINNED_LIMIT: Int = 25
     const val CLIPBOARD_SNIPPET_MAX_BYTES: Int = 64 * 1024
+    const val MAX_STORED_MATCHES: Int = 100_000
 
     fun classifyFileTier(byteSize: Long): FileTier = when {
         byteSize > VERY_LARGE_FILE_BYTES -> FileTier.VERY_LARGE
@@ -132,11 +146,33 @@ object TextDocumentEngine {
 
     fun decodeBytes(bytes: ByteArray, encoding: EncodingOption): String {
         val offset = when (encoding) {
-            EncodingOption.UTF_8_BOM -> if (bytes.size >= 3) 3 else 0
-            EncodingOption.UTF_16_LE, EncodingOption.UTF_16_BE -> if (bytes.size >= 2) 2 else 0
+            EncodingOption.UTF_8_BOM -> if (
+                bytes.size >= 3 &&
+                bytes[0] == 0xEF.toByte() &&
+                bytes[1] == 0xBB.toByte() &&
+                bytes[2] == 0xBF.toByte()
+            ) 3 else 0
+            EncodingOption.UTF_16_LE -> if (
+                bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte()
+            ) 2 else 0
+            EncodingOption.UTF_16_BE -> if (
+                bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte()
+            ) 2 else 0
             else -> 0
         }
         return String(bytes, offset, bytes.size - offset, Charset.forName(encoding.charsetName))
+    }
+
+    fun encodeText(content: String, encoding: EncodingOption, lineBreak: LineBreakStyle): ByteArray {
+        val converted = convertLineBreaks(content, lineBreak)
+        val raw = converted.toByteArray(Charset.forName(encoding.charsetName))
+        val bom = when (encoding) {
+            EncodingOption.UTF_8_BOM -> byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())
+            EncodingOption.UTF_16_LE -> byteArrayOf(0xFF.toByte(), 0xFE.toByte())
+            EncodingOption.UTF_16_BE -> byteArrayOf(0xFE.toByte(), 0xFF.toByte())
+            else -> return raw
+        }
+        return bom + raw
     }
 
     fun clampClipboardSnippet(raw: String, maxBytes: Int = CLIPBOARD_SNIPPET_MAX_BYTES): ClampedSnippet {
@@ -145,7 +181,6 @@ object TextDocumentEngine {
             return ClampedSnippet(raw, truncated = false)
         }
         var end = maxBytes
-        // Avoid cutting in the middle of a multi-byte UTF-8 sequence.
         while (end > 0 && (encoded[end].toInt() and 0xC0) == 0x80) {
             end--
         }
@@ -181,28 +216,148 @@ object TextDocumentEngine {
         return pinned + unpinned
     }
 
+    fun findMatches(
+        content: String,
+        query: String,
+        caseSensitive: Boolean = false,
+        wholeWord: Boolean = false,
+        useRegex: Boolean = false,
+        maxMatches: Int = MAX_STORED_MATCHES,
+    ): SearchResult {
+        if (query.isEmpty() || content.isEmpty()) return SearchResult(emptyList())
+        val basePattern = if (useRegex) query else Pattern.quote(query)
+        val wrapped = if (wholeWord) "\\b(?:$basePattern)\\b" else basePattern
+        val flags = if (caseSensitive) 0 else Pattern.CASE_INSENSITIVE or Pattern.UNICODE_CASE
+        val compiled = try {
+            Pattern.compile(wrapped, flags)
+        } catch (e: Exception) {
+            return SearchResult(emptyList(), error = "Invalid regular expression")
+        }
+
+        val matches = ArrayList<SearchMatch>()
+        var truncated = false
+        val matcher = compiled.matcher(content)
+        var lastOffset = 0
+        var currentLine = 0
+        while (matcher.find()) {
+            val start = matcher.start()
+            val end = matcher.end()
+            if (start == end) continue
+            for (i in lastOffset until start) {
+                if (content[i] == '\n') currentLine++
+            }
+            lastOffset = start
+            matches.add(SearchMatch(start = start, end = end, lineIndex = currentLine))
+            if (matches.size >= maxMatches) {
+                truncated = true
+                break
+            }
+        }
+        return SearchResult(matches = matches, truncated = truncated)
+    }
+
     fun replaceAllSinglePass(
         source: String,
         query: String,
         replacement: String,
         ignoreCase: Boolean = false,
+        wholeWord: Boolean = false,
+        useRegex: Boolean = false,
     ): Pair<String, Int> {
         if (query.isEmpty()) return source to 0
-        val out = StringBuilder(source.length)
-        var start = 0
-        var count = 0
-        while (start <= source.length) {
-            val idx = source.indexOf(query, startIndex = start, ignoreCase = ignoreCase)
-            if (idx < 0) {
-                out.append(source, start, source.length)
-                break
+        if (!wholeWord && !useRegex) {
+            val out = StringBuilder(source.length)
+            var start = 0
+            var count = 0
+            while (start <= source.length) {
+                val idx = source.indexOf(query, startIndex = start, ignoreCase = ignoreCase)
+                if (idx < 0) {
+                    out.append(source, start, source.length)
+                    break
+                }
+                out.append(source, start, idx)
+                out.append(replacement)
+                count++
+                start = idx + query.length
             }
-            out.append(source, start, idx)
-            out.append(replacement)
-            count++
-            start = idx + query.length
+            return out.toString() to count
         }
-        return out.toString() to count
+
+        val res = findMatches(
+            content = source,
+            query = query,
+            caseSensitive = !ignoreCase,
+            wholeWord = wholeWord,
+            useRegex = useRegex,
+        )
+        if (res.error != null || res.matches.isEmpty()) return source to 0
+        val out = StringBuilder(source.length)
+        var cursor = 0
+        for (m in res.matches) {
+            out.append(source, cursor, m.start)
+            out.append(replacement)
+            cursor = m.end
+        }
+        out.append(source, cursor, source.length)
+        return out.toString() to res.matches.size
+    }
+
+    fun countLines(content: String): Int {
+        if (content.isEmpty()) return 1
+        var count = 1
+        for (ch in content) {
+            if (ch == '\n') count++
+        }
+        return count
+    }
+
+    fun countWords(content: String): Int {
+        var count = 0
+        var inWord = false
+        for (ch in content) {
+            if (ch.isWhitespace()) {
+                inWord = false
+            } else if (!inWord) {
+                count++
+                inWord = true
+            }
+        }
+        return count
+    }
+
+    fun offsetToLineCol(content: String, offset: Int): Pair<Int, Int> {
+        val safeOffset = offset.coerceIn(0, content.length)
+        var line = 1
+        var col = 1
+        for (i in 0 until safeOffset) {
+            if (content[i] == '\n') {
+                line++
+                col = 1
+            } else {
+                col++
+            }
+        }
+        return line to col
+    }
+
+    fun lineToOffset(content: String, targetLine: Int): Int {
+        if (targetLine <= 1) return 0
+        var line = 1
+        for (i in content.indices) {
+            if (content[i] == '\n') {
+                line++
+                if (line == targetLine) return i + 1
+            }
+        }
+        return content.length
+    }
+
+    fun moveItem(list: List<String>, fromIndex: Int, toIndex: Int): List<String> {
+        if (fromIndex !in list.indices || toIndex !in list.indices || fromIndex == toIndex) return list
+        val mutable = list.toMutableList()
+        val item = mutable.removeAt(fromIndex)
+        mutable.add(toIndex, item)
+        return mutable
     }
 
     fun formatBytes(bytes: Long): String = when {
