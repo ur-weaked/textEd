@@ -4,7 +4,6 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 import wkd.texted.app.engine.ClipboardEntry
-import wkd.texted.app.ui.theme.AppPalette
 import wkd.texted.app.ui.theme.ThemeMode
 
 enum class ToolbarMode(val label: String) {
@@ -26,7 +25,7 @@ enum class TabMode(val label: String, val shortLabel: String, val text: String) 
 }
 
 enum class ViewportThemeMode(val label: String) {
-    FOLLOW("Follow app theme"),
+    DEFAULT("Default"),
     CUSTOM("Custom"),
 }
 
@@ -61,10 +60,10 @@ data class EditorPreferences(
     // App tab
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val pureBlack: Boolean = false,
-    val palette: AppPalette = AppPalette.DEFAULT,
     val autoBackup: Boolean = true,
+    val storagePromptSeen: Boolean = false,
     // Viewport tab
-    val viewportThemeMode: ViewportThemeMode = ViewportThemeMode.FOLLOW,
+    val viewportThemeMode: ViewportThemeMode = ViewportThemeMode.DEFAULT,
     val customBgHex: String = "#F8FAFC",
     val customFgHex: String = "#1D2433",
     val customSelectionHex: String = "#2E5D4B",
@@ -80,7 +79,7 @@ data class EditorPreferences(
     val toolbarOrder: List<ToolbarActionId> = ToolbarActionId.entries,
     val enabledToolbarActions: Set<ToolbarActionId> =
         ToolbarActionId.entries.filter { it.defaultEnabled }.toSet(),
-    // Clipboard privacy
+    // Clipboard privacy (starts OFF; turning on auto-saves in-app copies, clears unpinned on exit)
     val saveClipboardHistory: Boolean = false,
 )
 
@@ -115,11 +114,11 @@ class PreferencesStore(context: Context) {
         return EditorPreferences(
             themeMode = enumOrDefault(prefs.getString("theme_mode", null), ThemeMode.SYSTEM),
             pureBlack = prefs.getBoolean("pure_black", false),
-            palette = enumOrDefault(prefs.getString("palette", null), AppPalette.DEFAULT),
             autoBackup = prefs.getBoolean("auto_backup", true),
+            storagePromptSeen = prefs.getBoolean("storage_prompt_seen", false),
             viewportThemeMode = enumOrDefault(
                 prefs.getString("viewport_theme_mode", null),
-                ViewportThemeMode.FOLLOW,
+                ViewportThemeMode.DEFAULT,
             ),
             customBgHex = prefs.getString("custom_bg_hex", "#F8FAFC") ?: "#F8FAFC",
             customFgHex = prefs.getString("custom_fg_hex", "#1D2433") ?: "#1D2433",
@@ -142,8 +141,8 @@ class PreferencesStore(context: Context) {
         prefs.edit()
             .putString("theme_mode", value.themeMode.name)
             .putBoolean("pure_black", value.pureBlack)
-            .putString("palette", value.palette.name)
             .putBoolean("auto_backup", value.autoBackup)
+            .putBoolean("storage_prompt_seen", value.storagePromptSeen)
             .putString("viewport_theme_mode", value.viewportThemeMode.name)
             .putString("custom_bg_hex", value.customBgHex)
             .putString("custom_fg_hex", value.customFgHex)

@@ -4,7 +4,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,29 +21,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.Redo
-import androidx.compose.material.icons.automirrored.outlined.Undo
-import androidx.compose.material.icons.automirrored.outlined.WrapText
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.ContentCut
-import androidx.compose.material.icons.outlined.ContentPaste
-import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.outlined.Description
-import androidx.compose.material.icons.outlined.DragHandle
-import androidx.compose.material.icons.outlined.HighlightAlt
-import androidx.compose.material.icons.outlined.History
-import androidx.compose.material.icons.outlined.KeyboardArrowDown
-import androidx.compose.material.icons.outlined.KeyboardTab
-import androidx.compose.material.icons.outlined.PushPin
-import androidx.compose.material.icons.outlined.Save
-import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.SelectAll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -54,8 +33,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -82,8 +59,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import wkd.texted.app.BuildConfig
 import wkd.texted.app.data.EditorPreferences
@@ -97,9 +76,13 @@ import wkd.texted.app.engine.ClipboardEntry
 import wkd.texted.app.engine.EncodingOption
 import wkd.texted.app.engine.LineBreakStyle
 import wkd.texted.app.engine.TextDocumentEngine
-import wkd.texted.app.ui.theme.AppPalette
 import wkd.texted.app.ui.theme.ThemeMode
 import kotlin.math.roundToInt
+
+fun isValidHexColor(hex: String): Boolean {
+    val clean = hex.trim().removePrefix("#")
+    return (clean.length == 6 || clean.length == 8) && clean.toLongOrNull(16) != null
+}
 
 fun parseHexColor(hex: String, fallback: Color): Color {
     val clean = hex.trim().removePrefix("#")
@@ -110,31 +93,106 @@ fun parseHexColor(hex: String, fallback: Color): Color {
 }
 
 fun toolbarActionIcon(id: ToolbarActionId): ImageVector = when (id) {
-    ToolbarActionId.UNDO -> Icons.AutoMirrored.Outlined.Undo
-    ToolbarActionId.REDO -> Icons.AutoMirrored.Outlined.Redo
-    ToolbarActionId.TAB -> Icons.Outlined.KeyboardTab
-    ToolbarActionId.SELECT -> Icons.Outlined.HighlightAlt
-    ToolbarActionId.SELECT_ALL -> Icons.Outlined.SelectAll
-    ToolbarActionId.FIND -> Icons.Outlined.Search
-    ToolbarActionId.CLIPBOARD -> Icons.Outlined.ContentPaste
-    ToolbarActionId.WRAP -> Icons.AutoMirrored.Outlined.WrapText
-    ToolbarActionId.CUT -> Icons.Outlined.ContentCut
-    ToolbarActionId.COPY -> Icons.Outlined.ContentCopy
-    ToolbarActionId.PASTE -> Icons.Outlined.ContentPaste
-    ToolbarActionId.SAVE -> Icons.Outlined.Save
-    ToolbarActionId.COLLAPSE -> Icons.Outlined.KeyboardArrowDown
+    ToolbarActionId.UNDO -> AppIcons.Undo
+    ToolbarActionId.REDO -> AppIcons.Redo
+    ToolbarActionId.TAB -> AppIcons.KeyboardTab
+    ToolbarActionId.SELECT -> AppIcons.HighlightAlt
+    ToolbarActionId.SELECT_ALL -> AppIcons.SelectAll
+    ToolbarActionId.FIND -> AppIcons.Search
+    ToolbarActionId.CLIPBOARD -> AppIcons.ContentPaste
+    ToolbarActionId.WRAP -> AppIcons.WrapText
+    ToolbarActionId.CUT -> AppIcons.ContentCut
+    ToolbarActionId.COPY -> AppIcons.ContentCopy
+    ToolbarActionId.PASTE -> AppIcons.ContentPaste
+    ToolbarActionId.SAVE -> AppIcons.Save
+    ToolbarActionId.COLLAPSE -> AppIcons.KeyboardArrowDown
 }
 
-private val CUSTOM_BG_PRESETS = listOf("#FFFFFF", "#F8FAFC", "#F6EFE2", "#111318", "#000000")
-private val CUSTOM_FG_PRESETS = listOf("#171D1A", "#1D2433", "#33291F", "#E2E8F0", "#FFFFFF")
-private val CUSTOM_SEL_PRESETS = listOf("#2E5D4B", "#2E5CB8", "#7B5524", "#006478", "#754E82")
+@Composable
+private fun PillSegmentedRow(
+    options: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            options.forEachIndexed { idx, label ->
+                val selected = idx == selectedIndex
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(34.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (selected) MaterialTheme.colorScheme.primaryContainer
+                            else Color.Transparent
+                        )
+                        .clickable { onSelect(idx) }
+                        .padding(horizontal = 6.dp),
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TonalToggleCard(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) },
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+            )
+            Switch(checked = checked, onCheckedChange = onCheckedChange)
+        }
+    }
+}
 
 @Composable
 fun ClipboardDrawerContent(
     items: List<ClipboardEntry>,
     historyEnabled: Boolean,
     onToggleHistory: (Boolean) -> Unit,
-    onAddFromSystemClipboard: () -> Unit,
     onInsert: (String) -> Unit,
     onCopy: (String) -> Unit,
     onTogglePin: (String) -> Unit,
@@ -147,15 +205,21 @@ fun ClipboardDrawerContent(
     }
     val hasUnpinned = sorted.any { !it.pinned }
 
-    ModalDrawerSheet(modifier = Modifier.width(308.dp)) {
+    ModalDrawerSheet(
+        modifier = Modifier.width(308.dp),
+        drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        drawerShape = RoundedCornerShape(topEnd = 28.dp, bottomEnd = 28.dp),
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxHeight()
-                .padding(16.dp),
+                .padding(horizontal = 14.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -164,28 +228,25 @@ fun ClipboardDrawerContent(
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                 )
-                IconButton(onClick = onClose, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Outlined.Close, contentDescription = "Close clipboard")
+                IconButton(onClick = onClose, modifier = Modifier.size(34.dp)) {
+                    Icon(AppIcons.Close, contentDescription = "Close clipboard", modifier = Modifier.size(18.dp))
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text("Save clipboard history", style = MaterialTheme.typography.bodyMedium)
-                Switch(checked = historyEnabled, onCheckedChange = onToggleHistory)
-            }
+            TonalToggleCard(
+                label = "Save clipboard history",
+                checked = historyEnabled,
+                onCheckedChange = onToggleHistory,
+            )
 
-            // Hide note when history is enabled so sidebar stays clean.
+            // Explain behavior cleanly while OFF; hide once ON.
             if (!historyEnabled) {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.surfaceContainer,
                 ) {
                     Text(
-                        text = "History stays off until you turn it on. Keeps up to 25 recent items (64 KB max each). Only pinned snippets stay saved after closing textEd.",
+                        text = "Starts off. Turning this on automatically saves text you copy or cut in textEd (up to 25 recent items, 64 KB max each) and replaces the oldest unpinned copy when full. Only pinned items stay saved; unpinned items clear when you close textEd.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(12.dp),
@@ -201,33 +262,35 @@ fun ClipboardDrawerContent(
             ) {
                 if (sorted.isEmpty()) {
                     Surface(
-                        shape = RoundedCornerShape(18.dp),
+                        shape = RoundedCornerShape(20.dp),
                         color = MaterialTheme.colorScheme.surfaceContainer,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(
-                            modifier = Modifier.padding(16.dp),
+                            modifier = Modifier.padding(18.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Icon(
-                                Icons.Outlined.ContentPaste,
+                                AppIcons.ContentPaste,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(22.dp),
                             )
                             Text(
-                                text = if (historyEnabled) "No snippets yet" else "Clipboard history is off",
+                                text = if (historyEnabled) "No saved copies yet" else "Clipboard history is off",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
                             )
                             Text(
                                 text = if (historyEnabled) {
-                                    "Copy text inside textEd, or tap Add from clipboard below."
+                                    "Copy or cut text in textEd to save it here automatically."
                                 } else {
-                                    "Turn on Save clipboard history above to collect copied items, or add one manually."
+                                    "Turn on Save clipboard history above to start auto-saving."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
                             )
                         }
                     }
@@ -244,7 +307,7 @@ fun ClipboardDrawerContent(
                                         onInsert(entry.text)
                                         onClose()
                                     }
-                                    .padding(10.dp),
+                                    .padding(12.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Text(
@@ -274,8 +337,8 @@ fun ClipboardDrawerContent(
                                             modifier = Modifier.size(30.dp),
                                         ) {
                                             Icon(
-                                                Icons.Outlined.PushPin,
-                                                contentDescription = if (entry.pinned) "Unpin snippet" else "Pin snippet",
+                                                AppIcons.PushPin,
+                                                contentDescription = if (entry.pinned) "Unpin item" else "Pin item",
                                                 tint = if (entry.pinned) MaterialTheme.colorScheme.primary
                                                 else MaterialTheme.colorScheme.onSurfaceVariant,
                                                 modifier = Modifier.size(16.dp),
@@ -286,8 +349,8 @@ fun ClipboardDrawerContent(
                                             modifier = Modifier.size(30.dp),
                                         ) {
                                             Icon(
-                                                Icons.Outlined.ContentCopy,
-                                                contentDescription = "Copy snippet",
+                                                AppIcons.ContentCopy,
+                                                contentDescription = "Copy item",
                                                 modifier = Modifier.size(16.dp),
                                             )
                                         }
@@ -296,8 +359,8 @@ fun ClipboardDrawerContent(
                                             modifier = Modifier.size(30.dp),
                                         ) {
                                             Icon(
-                                                Icons.Outlined.Delete,
-                                                contentDescription = "Delete snippet",
+                                                AppIcons.Delete,
+                                                contentDescription = "Delete item",
                                                 modifier = Modifier.size(16.dp),
                                             )
                                         }
@@ -309,19 +372,23 @@ fun ClipboardDrawerContent(
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TextButton(onClick = onAddFromSystemClipboard) {
-                    Icon(Icons.Outlined.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Add from clipboard")
-                }
-                if (hasUnpinned) {
-                    TextButton(onClick = onClearUnpinned) {
-                        Text("Clear")
+            if (hasUnpinned) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(40.dp)
+                        .clip(CircleShape)
+                        .clickable { onClearUnpinned() },
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = "Clear",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
                     }
                 }
             }
@@ -333,6 +400,8 @@ fun ClipboardDrawerContent(
 @Composable
 fun PreferencesSheet(
     preferences: EditorPreferences,
+    hasStoragePermission: Boolean,
+    onRequestStoragePermission: () -> Unit,
     onUpdate: (EditorPreferences) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -343,6 +412,18 @@ fun PreferencesSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        dragHandle = {
+            Box(
+                modifier = Modifier
+                    .padding(top = 12.dp, bottom = 6.dp)
+                    .width(36.dp)
+                    .height(4.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)),
+            )
+        },
     ) {
         Column(
             modifier = Modifier
@@ -359,23 +440,19 @@ fun PreferencesSheet(
             ) {
                 Text(
                     text = "Preferences",
-                    style = MaterialTheme.typography.titleLarge,
+                    style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                 )
-                IconButton(onClick = onDismiss) {
-                    Icon(Icons.Outlined.Close, contentDescription = "Close preferences")
+                IconButton(onClick = onDismiss, modifier = Modifier.size(34.dp)) {
+                    Icon(AppIcons.Close, contentDescription = "Close preferences", modifier = Modifier.size(18.dp))
                 }
             }
 
-            TabRow(selectedTabIndex = selectedTab) {
-                tabs.forEachIndexed { idx, title ->
-                    Tab(
-                        selected = selectedTab == idx,
-                        onClick = { selectedTab = idx },
-                        text = { Text(title) },
-                    )
-                }
-            }
+            PillSegmentedRow(
+                options = tabs,
+                selectedIndex = selectedTab,
+                onSelect = { selectedTab = it },
+            )
 
             Column(
                 modifier = Modifier
@@ -385,7 +462,12 @@ fun PreferencesSheet(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 when (selectedTab) {
-                    0 -> AppPreferencesTab(preferences, onUpdate)
+                    0 -> AppPreferencesTab(
+                        preferences = preferences,
+                        hasStoragePermission = hasStoragePermission,
+                        onRequestStoragePermission = onRequestStoragePermission,
+                        onUpdate = onUpdate,
+                    )
                     1 -> ViewportPreferencesTab(preferences, onUpdate)
                     else -> ToolbarPreferencesTab(preferences, onUpdate)
                 }
@@ -397,58 +479,81 @@ fun PreferencesSheet(
 @Composable
 private fun AppPreferencesTab(
     preferences: EditorPreferences,
+    hasStoragePermission: Boolean,
+    onRequestStoragePermission: () -> Unit,
     onUpdate: (EditorPreferences) -> Unit,
 ) {
-    Text("Theme", style = MaterialTheme.typography.labelLarge)
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        ThemeMode.entries.forEach { mode ->
-            FilterChip(
-                selected = preferences.themeMode == mode,
-                onClick = { onUpdate(preferences.copy(themeMode = mode)) },
-                label = { Text(mode.label) },
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = "App theme",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        PillSegmentedRow(
+            options = ThemeMode.entries.map { it.label },
+            selectedIndex = ThemeMode.entries.indexOf(preferences.themeMode).coerceAtLeast(0),
+            onSelect = { idx -> onUpdate(preferences.copy(themeMode = ThemeMode.entries[idx])) },
+        )
+        if (preferences.themeMode == ThemeMode.DARK) {
+            TonalToggleCard(
+                label = "Pure black (monochrome)",
+                checked = preferences.pureBlack,
+                onCheckedChange = { onUpdate(preferences.copy(pureBlack = it)) },
             )
         }
     }
 
-    if (preferences.themeMode == ThemeMode.DARK) {
-        PreferenceToggleRow(
-            label = "Pure black",
-            checked = preferences.pureBlack,
-            onCheckedChange = { onUpdate(preferences.copy(pureBlack = it)) },
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = "Toolbar layout",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        PillSegmentedRow(
+            options = ToolbarMode.entries.map { it.label },
+            selectedIndex = ToolbarMode.entries.indexOf(preferences.toolbarMode).coerceAtLeast(0),
+            onSelect = { idx -> onUpdate(preferences.copy(toolbarMode = ToolbarMode.entries[idx])) },
         )
     }
 
-    Text("App palette", style = MaterialTheme.typography.labelLarge)
-    Row(
-        modifier = Modifier.horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        AppPalette.entries.forEach { palette ->
-            FilterChip(
-                selected = preferences.palette == palette,
-                onClick = { onUpdate(preferences.copy(palette = palette)) },
-                label = { Text(palette.label) },
-            )
-        }
-    }
-
-    Text("Toolbar layout", style = MaterialTheme.typography.labelLarge)
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        ToolbarMode.entries.forEach { mode ->
-            FilterChip(
-                selected = preferences.toolbarMode == mode,
-                onClick = { onUpdate(preferences.copy(toolbarMode = mode)) },
-                label = { Text(mode.label) },
-            )
-        }
-    }
-
-    HorizontalDivider()
-    PreferenceToggleRow(
+    TonalToggleCard(
         label = "Auto-backup (~)",
         checked = preferences.autoBackup,
         onCheckedChange = { onUpdate(preferences.copy(autoBackup = it)) },
     )
+
+    if (!hasStoragePermission) {
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Storage access",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Text(
+                        text = "Needed for large files and ~ backups",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                TextButton(onClick = onRequestStoragePermission) {
+                    Text("Allow")
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -456,115 +561,187 @@ private fun ViewportPreferencesTab(
     preferences: EditorPreferences,
     onUpdate: (EditorPreferences) -> Unit,
 ) {
-    Text("Font family", style = MaterialTheme.typography.labelLarge)
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        ViewportFont.entries.forEach { font ->
-            FilterChip(
-                selected = preferences.fontFamily == font,
-                onClick = { onUpdate(preferences.copy(fontFamily = font)) },
-                label = { Text(font.label) },
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = "Font family",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        PillSegmentedRow(
+            options = ViewportFont.entries.map { it.label },
+            selectedIndex = ViewportFont.entries.indexOf(preferences.fontFamily).coerceAtLeast(0),
+            onSelect = { idx -> onUpdate(preferences.copy(fontFamily = ViewportFont.entries[idx])) },
+        )
+    }
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text("Font size", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                Text(
+                    "${preferences.fontSizeSp} sp",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Slider(
+                value = preferences.fontSizeSp.toFloat(),
+                onValueChange = { onUpdate(preferences.copy(fontSizeSp = it.roundToInt().coerceIn(10, 24))) },
+                valueRange = 10f..24f,
+                steps = 13,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text("Line height", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                Text(
+                    "%.2f×".format(preferences.lineHeight),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Slider(
+                value = preferences.lineHeight,
+                onValueChange = {
+                    val snapped = ((it * 20f).roundToInt() / 20f).coerceIn(1.2f, 2.0f)
+                    onUpdate(preferences.copy(lineHeight = snapped))
+                },
+                valueRange = 1.2f..2.0f,
             )
         }
     }
 
-    Column {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text("Font size", style = MaterialTheme.typography.labelLarge)
-            Text("${preferences.fontSizeSp} sp", style = MaterialTheme.typography.bodySmall)
-        }
-        Slider(
-            value = preferences.fontSizeSp.toFloat(),
-            onValueChange = { onUpdate(preferences.copy(fontSizeSp = it.roundToInt().coerceIn(10, 24))) },
-            valueRange = 10f..24f,
-            steps = 13,
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = "Viewport theme",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-    }
-
-    Column {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text("Line height", style = MaterialTheme.typography.labelLarge)
-            Text("%.2f×".format(preferences.lineHeight), style = MaterialTheme.typography.bodySmall)
-        }
-        Slider(
-            value = preferences.lineHeight,
-            onValueChange = {
-                val snapped = ((it * 20f).roundToInt() / 20f).coerceIn(1.2f, 2.0f)
-                onUpdate(preferences.copy(lineHeight = snapped))
+        PillSegmentedRow(
+            options = ViewportThemeMode.entries.map { it.label },
+            selectedIndex = ViewportThemeMode.entries.indexOf(preferences.viewportThemeMode).coerceAtLeast(0),
+            onSelect = { idx ->
+                onUpdate(preferences.copy(viewportThemeMode = ViewportThemeMode.entries[idx]))
             },
-            valueRange = 1.2f..2.0f,
         )
-    }
-
-    Text("Viewport colors", style = MaterialTheme.typography.labelLarge)
-    Row(
-        modifier = Modifier.horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        ViewportThemeMode.entries.forEach { mode ->
-            FilterChip(
-                selected = preferences.viewportThemeMode == mode,
-                onClick = { onUpdate(preferences.copy(viewportThemeMode = mode)) },
-                label = { Text(mode.label) },
-            )
+        if (preferences.viewportThemeMode == ViewportThemeMode.CUSTOM) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val previewBg = parseHexColor(preferences.customBgHex, MaterialTheme.colorScheme.surfaceContainerLowest)
+                    val previewFg = parseHexColor(preferences.customFgHex, MaterialTheme.colorScheme.onSurface)
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = previewBg,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp)),
+                    ) {
+                        Text(
+                            text = "1  Sample preview text",
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                                color = previewFg,
+                            ),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        )
+                    }
+                    HexColorField(
+                        label = "Background hex",
+                        value = preferences.customBgHex,
+                        onValueChange = { onUpdate(preferences.copy(customBgHex = it)) },
+                    )
+                    HexColorField(
+                        label = "Text hex",
+                        value = preferences.customFgHex,
+                        onValueChange = { onUpdate(preferences.copy(customFgHex = it)) },
+                    )
+                    HexColorField(
+                        label = "Selection hex",
+                        value = preferences.customSelectionHex,
+                        onValueChange = { onUpdate(preferences.copy(customSelectionHex = it)) },
+                    )
+                }
+            }
         }
     }
 
-    if (preferences.viewportThemeMode == ViewportThemeMode.CUSTOM) {
-        ColorSwatchRow(
-            label = "Background",
-            selectedHex = preferences.customBgHex,
-            presets = CUSTOM_BG_PRESETS,
-            onSelect = { onUpdate(preferences.copy(customBgHex = it)) },
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = "Tab key width",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        ColorSwatchRow(
-            label = "Text color",
-            selectedHex = preferences.customFgHex,
-            presets = CUSTOM_FG_PRESETS,
-            onSelect = { onUpdate(preferences.copy(customFgHex = it)) },
-        )
-        ColorSwatchRow(
-            label = "Selection highlight",
-            selectedHex = preferences.customSelectionHex,
-            presets = CUSTOM_SEL_PRESETS,
-            onSelect = { onUpdate(preferences.copy(customSelectionHex = it)) },
+        PillSegmentedRow(
+            options = TabMode.entries.map { it.label },
+            selectedIndex = TabMode.entries.indexOf(preferences.tabMode).coerceAtLeast(0),
+            onSelect = { idx -> onUpdate(preferences.copy(tabMode = TabMode.entries[idx])) },
         )
     }
 
-    Text("Tab key width", style = MaterialTheme.typography.labelLarge)
-    Row(
-        modifier = Modifier.horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        TabMode.entries.forEach { mode ->
-            FilterChip(
-                selected = preferences.tabMode == mode,
-                onClick = { onUpdate(preferences.copy(tabMode = mode)) },
-                label = { Text(mode.label) },
-            )
-        }
-    }
-
-    HorizontalDivider()
-    PreferenceToggleRow(
+    TonalToggleCard(
         label = "Show line numbers",
         checked = preferences.showLineNumbers,
         onCheckedChange = { onUpdate(preferences.copy(showLineNumbers = it)) },
     )
-    PreferenceToggleRow(
+    TonalToggleCard(
         label = "Word wrap",
         checked = preferences.wordWrap,
         onCheckedChange = { onUpdate(preferences.copy(wordWrap = it)) },
     )
-    PreferenceToggleRow(
+    TonalToggleCard(
         label = "Syntax highlighting",
         checked = preferences.syntaxColoring,
         onCheckedChange = { onUpdate(preferences.copy(syntaxColoring = it)) },
+    )
+}
+
+@Composable
+private fun HexColorField(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+) {
+    val valid = isValidHexColor(value)
+    val swatch = parseHexColor(value, Color.Transparent)
+    OutlinedTextField(
+        value = value,
+        onValueChange = { next ->
+            if (next.length <= 9) onValueChange(next)
+        },
+        label = { Text(label) },
+        singleLine = true,
+        isError = !valid,
+        leadingIcon = {
+            Box(
+                modifier = Modifier
+                    .size(18.dp)
+                    .clip(CircleShape)
+                    .background(swatch)
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
+            )
+        },
+        supportingText = if (!valid) {
+            { Text("Use #RRGGBB format") }
+        } else {
+            null
+        },
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth(),
     )
 }
 
@@ -619,7 +796,7 @@ private fun ToolbarPreferencesTab(
                 }
 
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(16.dp),
                     color = if (isDragging) MaterialTheme.colorScheme.surfaceContainerHighest
                     else MaterialTheme.colorScheme.surfaceContainer,
                     tonalElevation = if (isDragging) 4.dp else 0.dp,
@@ -642,12 +819,12 @@ private fun ToolbarPreferencesTab(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 8.dp),
+                            .padding(horizontal = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.DragHandle,
+                            imageVector = AppIcons.DragHandle,
                             contentDescription = "Reorder ${action.label}",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier
@@ -721,54 +898,25 @@ private fun ToolbarPreferencesTab(
 }
 
 @Composable
-private fun ColorSwatchRow(
-    label: String,
-    selectedHex: String,
-    presets: List<String>,
-    onSelect: (String) -> Unit,
+fun StoragePermissionDialog(
+    onAllow: () -> Unit,
+    onDismiss: () -> Unit,
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(label, style = MaterialTheme.typography.bodyMedium)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            presets.forEach { hex ->
-                val active = selectedHex.equals(hex, ignoreCase = true)
-                val color = parseHexColor(hex, Color.Gray)
-                Box(
-                    modifier = Modifier
-                        .size(26.dp)
-                        .clip(CircleShape)
-                        .background(color)
-                        .border(
-                            width = if (active) 2.5.dp else 1.dp,
-                            color = if (active) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.outlineVariant,
-                            shape = CircleShape,
-                        )
-                        .clickable { onSelect(hex) },
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun PreferenceToggleRow(
-    label: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(label, style = MaterialTheme.typography.bodyMedium)
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
-    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Storage access") },
+        text = {
+            Text(
+                "textEd works completely offline with no internet permission. Allowing storage access lets you open large files directly and save ~ backups next to them."
+            )
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Not now") }
+        },
+        confirmButton = {
+            Button(onClick = onAllow) { Text("Allow") }
+        },
+    )
 }
 
 @Composable
@@ -790,7 +938,7 @@ fun HistoryDialog(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(Icons.Outlined.History, contentDescription = null)
+                Icon(AppIcons.History, contentDescription = null)
                 Text("History")
             }
         },
@@ -824,7 +972,7 @@ fun HistoryDialog(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Icon(
-                                    Icons.Outlined.Description,
+                                    AppIcons.Description,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(18.dp),
@@ -851,7 +999,7 @@ fun HistoryDialog(
                                     modifier = Modifier.size(28.dp),
                                 ) {
                                     Icon(
-                                        Icons.Outlined.PushPin,
+                                        AppIcons.PushPin,
                                         contentDescription = if (item.pinned) "Unpin file" else "Pin file",
                                         tint = if (item.pinned) MaterialTheme.colorScheme.primary
                                         else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -863,7 +1011,7 @@ fun HistoryDialog(
                                     modifier = Modifier.size(28.dp),
                                 ) {
                                     Icon(
-                                        Icons.Outlined.Close,
+                                        AppIcons.Close,
                                         contentDescription = "Remove from history",
                                         modifier = Modifier.size(16.dp),
                                     )
@@ -1059,6 +1207,7 @@ fun GoToLineDialog(
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 isError = input.isNotEmpty() && !valid,
+                shape = RoundedCornerShape(14.dp),
             )
         },
         dismissButton = {
@@ -1116,12 +1265,12 @@ fun VeryLargeFileDialog(
             Text("$fileName is ${TextDocumentEngine.formatBytes(byteSize)}. Opening it read only keeps scrolling smooth.")
         },
         confirmButton = {
-            TextButton(onClick = onReadOnly) { Text("Open read only (Recommended)") }
+            TextButton(onClick = onReadOnly) { Text("Open read only") }
         },
         dismissButton = {
             Row {
                 TextButton(onClick = onCancel) { Text("Cancel") }
-                TextButton(onClick = onEditAnyway) { Text("Open for editing") }
+                TextButton(onClick = onEditAnyway) { Text("Edit anyway") }
             }
         },
     )
@@ -1130,10 +1279,10 @@ fun VeryLargeFileDialog(
 @Composable
 fun HelpDialog(onDismiss: () -> Unit) {
     val sections = listOf(
-        "Auto-backup (~)" to "When turned on, every save keeps the previous saved version next to your file with a ~ at the end. Only the last backup is kept.",
+        "Auto-backup (~)" to "When turned on and storage access is granted, every save keeps the previous saved version next to your file with a ~ at the end.",
         "Character codes" to "UTF-8 is standard for modern text. UTF-8 BOM adds a byte-order marker some Windows tools expect. UTF-16 LE/BE store 2-byte characters. Windows-1252 and ISO-8859-1 cover legacy Western text.",
         "Line breaks" to "LF (\\n) is standard on Android, Linux, and macOS. CRLF (\\r\\n) is used on Windows. CR (\\r) is for legacy Classic Mac files.",
-        "Clipboard" to "Clipboard history is optional and keeps up to 25 recent items (64 KB max each). Only pinned snippets stay saved after exiting the app; unpinned items clear when you close textEd. Text copied in other apps is only read when you tap Paste or Add from clipboard.",
+        "Clipboard" to "Starts off. Turning it on automatically saves text copied or cut in textEd (up to 25 recent items, 64 KB max each), replacing the oldest unpinned copy when full. Only pinned items stay saved after closing textEd.",
         "Large files" to "Large files pause word wrap and syntax highlighting automatically to stay responsive. Files over 200 MB ask before opening so you can pick Read only.",
     )
     AlertDialog(

@@ -26,7 +26,6 @@ class MainActivity : ComponentActivity() {
             TextEdTheme(
                 themeMode = prefs.themeMode,
                 pureBlack = prefs.pureBlack,
-                palette = prefs.palette,
             ) {
                 EditorApp(
                     preferences = prefs,

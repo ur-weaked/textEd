@@ -1,11 +1,16 @@
 package wkd.texted.app.ui
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
 import android.provider.OpenableColumns
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -13,12 +18,13 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -30,35 +36,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.ChevronRight
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Code
-import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.ContentCut
-import androidx.compose.material.icons.outlined.ContentPaste
-import androidx.compose.material.icons.outlined.Description
-import androidx.compose.material.icons.outlined.Deselect
-import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.FindReplace
-import androidx.compose.material.icons.outlined.FolderOpen
-import androidx.compose.material.icons.outlined.History
-import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.KeyboardArrowDown
-import androidx.compose.material.icons.outlined.KeyboardArrowUp
-import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.LockOpen
-import androidx.compose.material.icons.outlined.MoreVert
-import androidx.compose.material.icons.outlined.NoteAdd
-import androidx.compose.material.icons.outlined.Save
-import androidx.compose.material.icons.outlined.SaveAs
-import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.SelectAll
-import androidx.compose.material.icons.outlined.SwapVert
-import androidx.compose.material.icons.outlined.Tag
-import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -80,6 +57,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -101,6 +79,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.launch
 import wkd.texted.app.data.EditorPreferences
 import wkd.texted.app.data.PreferencesStore
@@ -114,6 +96,7 @@ import wkd.texted.app.engine.EncodingOption
 import wkd.texted.app.engine.FileTier
 import wkd.texted.app.engine.LineBreakStyle
 import wkd.texted.app.engine.TextDocumentEngine
+import java.io.File
 
 private enum class MenuView {
     ROOT,
@@ -133,6 +116,33 @@ private data class PendingLargeFile(
     val byteSize: Long,
 )
 
+private fun hasFullStorageAccess(context: Context): Boolean =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        Environment.isExternalStorageManager()
+    } else {
+        val readGranted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_EXTERNAL_STORAGE,
+        ) == PackageManager.PERMISSION_GRANTED
+        val writeGranted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.WRITE_EXTERNAL_STORAGE,
+        ) == PackageManager.PERMISSION_GRANTED
+        readGranted && writeGranted
+    }
+
+private fun resolvePrimaryExternalFile(uri: Uri): File? {
+    if (uri.scheme == "file") return uri.path?.let { File(it) }
+    if (uri.authority == "com.android.externalstorage.documents") {
+        val docId = uri.lastPathSegment ?: return null
+        if (docId.startsWith("primary:")) {
+            val rel = docId.removePrefix("primary:")
+            return File(Environment.getExternalStorageDirectory(), rel)
+        }
+    }
+    return null
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EditorApp(
@@ -143,9 +153,13 @@ fun EditorApp(
     onConsumeIncomingUri: () -> Unit,
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
+
+    var hasStoragePermission by remember { mutableStateOf(hasFullStorageAccess(context)) }
+    var showStoragePrompt by remember { mutableStateOf(false) }
 
     var fileUri by remember { mutableStateOf<Uri?>(null) }
     var fileName by remember { mutableStateOf("textEd") }
@@ -199,6 +213,51 @@ fun EditorApp(
     var pendingLargeFile by remember { mutableStateOf<PendingLargeFile?>(null) }
     var pendingGuardAction by remember { mutableStateOf<PendingGuardAction?>(null) }
 
+    val legacyPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        hasStoragePermission = hasFullStorageAccess(context)
+    }
+
+    fun requestStoragePermission() {
+        onUpdatePreferences(preferences.copy(storagePromptSeen = true))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                Uri.parse("package:${context.packageName}"),
+            )
+            runCatching { context.startActivity(intent) }.onFailure {
+                runCatching {
+                    context.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                }
+            }
+        } else {
+            legacyPermissionLauncher.launch(
+                arrayOf(
+                    Manifest.permission.READ_EXTERNAL_STORAGE,
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                )
+            )
+        }
+    }
+
+    // Refresh permission flag whenever the user returns from system settings.
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasStoragePermission = hasFullStorageAccess(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(Unit) {
+        if (!hasStoragePermission && !preferences.storagePromptSeen) {
+            showStoragePrompt = true
+        }
+    }
+
     val currentText = editorValue.text
     val isDirty = currentText != savedText
     val isUntitled = fileUri == null
@@ -214,7 +273,7 @@ fun EditorApp(
         else TextDocumentEngine.findMatches(currentText, findQuery, caseSensitive, wholeWord, useRegex)
     }
 
-    fun showMessage(msg: String) {
+    fun showError(msg: String) {
         scope.launch { snackbarHostState.showSnackbar(msg) }
     }
 
@@ -305,7 +364,7 @@ fun EditorApp(
             redoStack.clear()
             recordRecent(uri, name, detectedEncoding, lineBreak, byteSize, initialLine)
         }.onFailure {
-            showMessage("Could not open file")
+            showError("Could not open file")
         }
     }
 
@@ -318,9 +377,22 @@ fun EditorApp(
         }
     }
 
+    fun writeSiblingBackupIfPossible(uri: Uri, name: String, previousBytes: ByteArray?) {
+        if (!preferences.autoBackup || !hasStoragePermission || previousBytes == null) return
+        val localFile = resolvePrimaryExternalFile(uri) ?: return
+        val parent = localFile.parentFile ?: return
+        if (!parent.canWrite()) return
+        val backupName = TextDocumentEngine.getBackupFileName(localFile.name.ifEmpty { name })
+        runCatching {
+            File(parent, backupName).writeBytes(previousBytes)
+        }
+    }
+
     fun writeToUri(uri: Uri, name: String): Boolean {
+        val previousBytes = rawBytes
         val payload = TextDocumentEngine.encodeText(currentText, encoding, lineBreak)
         return runCatching {
+            writeSiblingBackupIfPossible(uri, name, previousBytes)
             context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(payload) }
                 ?: error("Output stream unavailable")
             rawBytes = payload
@@ -329,15 +401,9 @@ fun EditorApp(
             savedText = currentText
             byteSize = payload.size.toLong()
             recordRecent(uri, name, encoding, lineBreak, byteSize, cursorLine)
-            val backupNote = if (preferences.autoBackup) {
-                " · ${TextDocumentEngine.getBackupFileName(name)} pending folder grant"
-            } else {
-                ""
-            }
-            showMessage("Saved $name$backupNote")
             true
         }.getOrElse {
-            showMessage("Could not save file")
+            showError("Could not save file")
             false
         }
     }
@@ -392,10 +458,7 @@ fun EditorApp(
     }
 
     fun copyTextToSystem(text: String) {
-        if (text.isEmpty()) {
-            showMessage("Nothing to copy")
-            return
-        }
+        if (text.isEmpty()) return
         lastCopiedSnippet = text
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         cm?.setPrimaryClip(ClipData.newPlainText("textEd", text))
@@ -422,26 +485,19 @@ fun EditorApp(
             }
             currentText.substring(lineStart, lineEnd)
         }
-        if (selected.isEmpty()) {
-            showMessage("Nothing to copy")
-        } else {
+        if (selected.isNotEmpty()) {
             copyTextToSystem(selected)
-            showMessage("Copied")
         }
     }
 
     fun cutSelection() {
         if (readOnly) return
         val sel = editorValue.selection
-        if (sel.collapsed) {
-            showMessage("Select text to cut")
-            return
-        }
+        if (sel.collapsed) return
         val selected = currentText.substring(sel.min, sel.max)
         copyTextToSystem(selected)
         val nextText = currentText.removeRange(sel.min, sel.max)
         pushEdit(TextFieldValue(nextText, selection = TextRange(sel.min)))
-        showMessage("Cut")
     }
 
     fun pasteAtCursor() {
@@ -449,31 +505,8 @@ fun EditorApp(
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         val fromSystem = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
         val payload = fromSystem.ifEmpty { lastCopiedSnippet }
-        if (payload.isEmpty()) {
-            showMessage("Clipboard is empty")
-            return
-        }
+        if (payload.isEmpty()) return
         insertAtSelection(payload)
-        recordClipboardHistory(payload)
-    }
-
-    fun addFromSystemClipboard() {
-        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        val clipText = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
-        if (clipText.isEmpty()) {
-            showMessage("System clipboard is empty")
-            return
-        }
-        val updated = TextDocumentEngine.upsertClipboardItem(
-            existing = clipboardItems.toList(),
-            rawText = clipText,
-            id = System.currentTimeMillis().toString(),
-            createdAt = "Just now",
-        )
-        clipboardItems.clear()
-        clipboardItems.addAll(updated)
-        store.savePinnedClipboard(updated)
-        showMessage("Added from clipboard")
     }
 
     fun jumpToMatch(targetIndex: Int) {
@@ -532,17 +565,9 @@ fun EditorApp(
                 historyEnabled = preferences.saveClipboardHistory,
                 onToggleHistory = { enabled ->
                     onUpdatePreferences(preferences.copy(saveClipboardHistory = enabled))
-                    showMessage(if (enabled) "Clipboard history on" else "Clipboard history off")
                 },
-                onAddFromSystemClipboard = { addFromSystemClipboard() },
-                onInsert = { snippet ->
-                    insertAtSelection(snippet)
-                    showMessage("Inserted snippet")
-                },
-                onCopy = { snippet ->
-                    copyTextToSystem(snippet)
-                    showMessage("Copied snippet")
-                },
+                onInsert = { snippet -> insertAtSelection(snippet) },
+                onCopy = { snippet -> copyTextToSystem(snippet) },
                 onTogglePin = { id ->
                     val updated = clipboardItems.map {
                         if (it.id == id) it.copy(pinned = !it.pinned) else it
@@ -558,7 +583,6 @@ fun EditorApp(
                 onClearUnpinned = {
                     clipboardItems.removeAll { !it.pinned }
                     store.savePinnedClipboard(clipboardItems.toList())
-                    showMessage("Cleared unpinned snippets")
                 },
                 onClose = { scope.launch { drawerState.close() } },
             )
@@ -584,7 +608,7 @@ fun EditorApp(
                             IconButton(onClick = {
                                 onUpdatePreferences(preferences.copy(toolbarMode = lastVisibleToolbarMode))
                             }) {
-                                Icon(Icons.Outlined.KeyboardArrowUp, contentDescription = "Show toolbar")
+                                Icon(AppIcons.KeyboardArrowUp, contentDescription = "Show toolbar")
                             }
                         }
                         Box {
@@ -592,7 +616,7 @@ fun EditorApp(
                                 menuView = MenuView.ROOT
                                 menuExpanded = true
                             }) {
-                                Icon(Icons.Outlined.MoreVert, contentDescription = "More options")
+                                Icon(AppIcons.MoreVert, contentDescription = "More options")
                             }
                             DropdownMenu(
                                 expanded = menuExpanded,
@@ -600,24 +624,26 @@ fun EditorApp(
                                     menuExpanded = false
                                     menuView = MenuView.ROOT
                                 },
+                                containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                shape = RoundedCornerShape(18.dp),
                             ) {
                                 when (menuView) {
                                     MenuView.ROOT -> {
                                         DropdownMenuItem(
                                             text = { Text("File") },
-                                            leadingIcon = { Icon(Icons.Outlined.FolderOpen, contentDescription = null) },
-                                            trailingIcon = { Icon(Icons.Outlined.ChevronRight, contentDescription = null) },
+                                            leadingIcon = { Icon(AppIcons.FolderOpen, contentDescription = null) },
+                                            trailingIcon = { Icon(AppIcons.ChevronRight, contentDescription = null) },
                                             onClick = { menuView = MenuView.FILE },
                                         )
                                         DropdownMenuItem(
                                             text = { Text("Edit") },
-                                            leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
-                                            trailingIcon = { Icon(Icons.Outlined.ChevronRight, contentDescription = null) },
+                                            leadingIcon = { Icon(AppIcons.Edit, contentDescription = null) },
+                                            trailingIcon = { Icon(AppIcons.ChevronRight, contentDescription = null) },
                                             onClick = { menuView = MenuView.EDIT },
                                         )
                                         DropdownMenuItem(
                                             text = { Text("Go to line") },
-                                            leadingIcon = { Icon(Icons.Outlined.Tag, contentDescription = null) },
+                                            leadingIcon = { Icon(AppIcons.Tag, contentDescription = null) },
                                             onClick = {
                                                 menuExpanded = false
                                                 showGoToLine = true
@@ -625,7 +651,7 @@ fun EditorApp(
                                         )
                                         DropdownMenuItem(
                                             text = { Text("Search") },
-                                            leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+                                            leadingIcon = { Icon(AppIcons.Search, contentDescription = null) },
                                             onClick = {
                                                 menuExpanded = false
                                                 findOpen = true
@@ -635,12 +661,12 @@ fun EditorApp(
                                             text = { Text("Read only") },
                                             leadingIcon = {
                                                 Icon(
-                                                    if (readOnly) Icons.Outlined.Lock else Icons.Outlined.LockOpen,
+                                                    if (readOnly) AppIcons.Lock else AppIcons.LockOpen,
                                                     contentDescription = null,
                                                 )
                                             },
                                             trailingIcon = {
-                                                if (readOnly) Icon(Icons.Outlined.Check, contentDescription = null)
+                                                if (readOnly) Icon(AppIcons.Check, contentDescription = null)
                                             },
                                             onClick = {
                                                 readOnly = !readOnly
@@ -651,7 +677,7 @@ fun EditorApp(
                                         HorizontalDivider()
                                         DropdownMenuItem(
                                             text = { Text("Preferences") },
-                                            leadingIcon = { Icon(Icons.Outlined.Tune, contentDescription = null) },
+                                            leadingIcon = { Icon(AppIcons.Tune, contentDescription = null) },
                                             onClick = {
                                                 menuExpanded = false
                                                 showPreferences = true
@@ -659,7 +685,7 @@ fun EditorApp(
                                         )
                                         DropdownMenuItem(
                                             text = { Text("Info") },
-                                            leadingIcon = { Icon(Icons.Outlined.Info, contentDescription = null) },
+                                            leadingIcon = { Icon(AppIcons.Info, contentDescription = null) },
                                             onClick = {
                                                 menuExpanded = false
                                                 showInfo = true
@@ -670,15 +696,13 @@ fun EditorApp(
                                     MenuView.FILE -> {
                                         DropdownMenuItem(
                                             text = { Text("File", fontWeight = FontWeight.SemiBold) },
-                                            leadingIcon = {
-                                                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
-                                            },
+                                            leadingIcon = { Icon(AppIcons.ArrowBack, contentDescription = "Back") },
                                             onClick = { menuView = MenuView.ROOT },
                                         )
                                         HorizontalDivider()
                                         DropdownMenuItem(
                                             text = { Text("History") },
-                                            leadingIcon = { Icon(Icons.Outlined.History, contentDescription = null) },
+                                            leadingIcon = { Icon(AppIcons.History, contentDescription = null) },
                                             onClick = {
                                                 menuExpanded = false
                                                 showHistory = true
@@ -686,7 +710,7 @@ fun EditorApp(
                                         )
                                         DropdownMenuItem(
                                             text = { Text("Save") },
-                                            leadingIcon = { Icon(Icons.Outlined.Save, contentDescription = null) },
+                                            leadingIcon = { Icon(AppIcons.Save, contentDescription = null) },
                                             enabled = !readOnly,
                                             onClick = {
                                                 menuExpanded = false
@@ -695,7 +719,7 @@ fun EditorApp(
                                         )
                                         DropdownMenuItem(
                                             text = { Text("Save as") },
-                                            leadingIcon = { Icon(Icons.Outlined.SaveAs, contentDescription = null) },
+                                            leadingIcon = { Icon(AppIcons.SaveAs, contentDescription = null) },
                                             onClick = {
                                                 menuExpanded = false
                                                 saveAsLauncher.launch(if (isUntitled) "untitled.txt" else fileName)
@@ -703,7 +727,7 @@ fun EditorApp(
                                         )
                                         DropdownMenuItem(
                                             text = { Text("Open") },
-                                            leadingIcon = { Icon(Icons.Outlined.FolderOpen, contentDescription = null) },
+                                            leadingIcon = { Icon(AppIcons.FolderOpen, contentDescription = null) },
                                             onClick = {
                                                 menuExpanded = false
                                                 requestGuarded(PendingGuardAction.OpenPicker)
@@ -711,7 +735,7 @@ fun EditorApp(
                                         )
                                         DropdownMenuItem(
                                             text = { Text("New") },
-                                            leadingIcon = { Icon(Icons.Outlined.NoteAdd, contentDescription = null) },
+                                            leadingIcon = { Icon(AppIcons.NoteAdd, contentDescription = null) },
                                             onClick = {
                                                 menuExpanded = false
                                                 requestGuarded(PendingGuardAction.NewFile)
@@ -719,7 +743,7 @@ fun EditorApp(
                                         )
                                         DropdownMenuItem(
                                             text = { Text("Properties") },
-                                            leadingIcon = { Icon(Icons.Outlined.Description, contentDescription = null) },
+                                            leadingIcon = { Icon(AppIcons.Description, contentDescription = null) },
                                             onClick = {
                                                 menuExpanded = false
                                                 showProperties = true
@@ -730,15 +754,13 @@ fun EditorApp(
                                     MenuView.EDIT -> {
                                         DropdownMenuItem(
                                             text = { Text("Edit", fontWeight = FontWeight.SemiBold) },
-                                            leadingIcon = {
-                                                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
-                                            },
+                                            leadingIcon = { Icon(AppIcons.ArrowBack, contentDescription = "Back") },
                                             onClick = { menuView = MenuView.ROOT },
                                         )
                                         HorizontalDivider()
                                         DropdownMenuItem(
                                             text = { Text("Select all") },
-                                            leadingIcon = { Icon(Icons.Outlined.SelectAll, contentDescription = null) },
+                                            leadingIcon = { Icon(AppIcons.SelectAll, contentDescription = null) },
                                             onClick = {
                                                 menuExpanded = false
                                                 editorValue = editorValue.copy(selection = TextRange(0, currentText.length))
@@ -746,7 +768,7 @@ fun EditorApp(
                                         )
                                         DropdownMenuItem(
                                             text = { Text("Unselect all") },
-                                            leadingIcon = { Icon(Icons.Outlined.Deselect, contentDescription = null) },
+                                            leadingIcon = { Icon(AppIcons.Deselect, contentDescription = null) },
                                             onClick = {
                                                 menuExpanded = false
                                                 editorValue = editorValue.copy(selection = TextRange(editorValue.selection.end))
@@ -754,7 +776,7 @@ fun EditorApp(
                                         )
                                         DropdownMenuItem(
                                             text = { Text("Copy") },
-                                            leadingIcon = { Icon(Icons.Outlined.ContentCopy, contentDescription = null) },
+                                            leadingIcon = { Icon(AppIcons.ContentCopy, contentDescription = null) },
                                             onClick = {
                                                 menuExpanded = false
                                                 copySelection()
@@ -762,7 +784,7 @@ fun EditorApp(
                                         )
                                         DropdownMenuItem(
                                             text = { Text("Cut") },
-                                            leadingIcon = { Icon(Icons.Outlined.ContentCut, contentDescription = null) },
+                                            leadingIcon = { Icon(AppIcons.ContentCut, contentDescription = null) },
                                             enabled = !readOnly,
                                             onClick = {
                                                 menuExpanded = false
@@ -771,7 +793,7 @@ fun EditorApp(
                                         )
                                         DropdownMenuItem(
                                             text = { Text("Paste") },
-                                            leadingIcon = { Icon(Icons.Outlined.ContentPaste, contentDescription = null) },
+                                            leadingIcon = { Icon(AppIcons.ContentPaste, contentDescription = null) },
                                             enabled = !readOnly,
                                             onClick = {
                                                 menuExpanded = false
@@ -781,7 +803,7 @@ fun EditorApp(
                                         HorizontalDivider()
                                         DropdownMenuItem(
                                             text = { Text("Character code (${encoding.label})") },
-                                            leadingIcon = { Icon(Icons.Outlined.Code, contentDescription = null) },
+                                            leadingIcon = { Icon(AppIcons.Code, contentDescription = null) },
                                             onClick = {
                                                 menuExpanded = false
                                                 showEncoding = true
@@ -789,7 +811,7 @@ fun EditorApp(
                                         )
                                         DropdownMenuItem(
                                             text = { Text("Line breaks (${lineBreak.label})") },
-                                            leadingIcon = { Icon(Icons.Outlined.SwapVert, contentDescription = null) },
+                                            leadingIcon = { Icon(AppIcons.SwapVert, contentDescription = null) },
                                             onClick = {
                                                 menuExpanded = false
                                                 showLineBreak = true
@@ -834,7 +856,7 @@ fun EditorApp(
                                     modifier = Modifier.size(28.dp),
                                 ) {
                                     Icon(
-                                        Icons.Outlined.Close,
+                                        AppIcons.Close,
                                         contentDescription = "Dismiss notice",
                                         modifier = Modifier.size(16.dp),
                                     )
@@ -891,9 +913,6 @@ fun EditorApp(
                                     )
                                     if (count > 0) {
                                         pushEdit(TextFieldValue(replaced, selection = TextRange(0)))
-                                        showMessage("Replaced $count occurrence(s)")
-                                    } else {
-                                        showMessage("No matches found")
                                     }
                                 }
                             },
@@ -913,63 +932,88 @@ fun EditorApp(
                         fontSize = preferences.fontSizeSp.sp,
                         lineHeight = (preferences.fontSizeSp * preferences.lineHeight).sp,
                     )
+                    val gutterFontSizeSp = (preferences.fontSizeSp - 2).coerceAtLeast(10)
+                    val gutterDigits = lineCount.toString().length.coerceAtLeast(2)
+                    val gutterWidthDp = (gutterDigits * gutterFontSizeSp * 0.65f + 10f).dp
 
                     CompositionLocalProvider(LocalTextSelectionColors provides selectionColors) {
-                        Row(
+                        BoxWithConstraints(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
-                                .background(viewportBg)
-                                .verticalScroll(vScroll)
-                                .padding(
-                                    top = 10.dp,
-                                    bottom = if (preferences.toolbarMode == ToolbarMode.FLOATING) 84.dp else 16.dp,
-                                ),
+                                .background(viewportBg),
                         ) {
-                            if (preferences.showLineNumbers) {
-                                val gutterText = remember(lineCount) {
-                                    (1..lineCount).joinToString("\n")
-                                }
-                                Text(
-                                    text = gutterText,
-                                    style = textStyle.copy(
-                                        color = viewportFg.copy(alpha = 0.42f),
-                                        textAlign = TextAlign.End,
+                            val minViewportHeight = maxHeight
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .verticalScroll(vScroll)
+                                    .heightIn(min = minViewportHeight)
+                                    .padding(
+                                        top = 6.dp,
+                                        bottom = if (preferences.toolbarMode == ToolbarMode.FLOATING) 84.dp else 16.dp,
                                     ),
+                            ) {
+                                if (preferences.showLineNumbers) {
+                                    val gutterText = remember(lineCount) {
+                                        (1..lineCount).joinToString("\n")
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .width(gutterWidthDp)
+                                            .padding(start = 4.dp, end = 6.dp),
+                                        contentAlignment = Alignment.TopEnd,
+                                    ) {
+                                        Text(
+                                            text = gutterText,
+                                            style = textStyle.copy(
+                                                fontSize = gutterFontSizeSp.sp,
+                                                fontFamily = FontFamily.Monospace,
+                                                color = viewportFg.copy(alpha = 0.45f),
+                                                textAlign = TextAlign.End,
+                                            ),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .width(1.dp)
+                                            .heightIn(min = minViewportHeight)
+                                            .background(viewportFg.copy(alpha = 0.08f)),
+                                    )
+                                }
+
+                                // Full-height touch target so tapping anywhere on an empty/short page opens editing.
+                                BasicTextField(
+                                    value = editorValue,
+                                    onValueChange = { next ->
+                                        if (!readOnly) pushEdit(next)
+                                        else editorValue = editorValue.copy(selection = next.selection)
+                                    },
+                                    readOnly = readOnly,
+                                    textStyle = textStyle,
+                                    cursorBrush = SolidColor(selectionAccent),
                                     modifier = Modifier
-                                        .padding(start = 8.dp, end = 10.dp)
-                                        .width((lineCount.toString().length.coerceAtLeast(2) * 10 + 8).dp),
+                                        .weight(1f)
+                                        .heightIn(min = (minViewportHeight - 24.dp).coerceAtLeast(120.dp))
+                                        .let { if (effectiveWrap) it else it.horizontalScroll(hScroll) }
+                                        .padding(
+                                            start = if (preferences.showLineNumbers) 6.dp else 12.dp,
+                                            end = 12.dp,
+                                        ),
+                                    decorationBox = { inner ->
+                                        Box {
+                                            if (currentText.isEmpty()) {
+                                                Text(
+                                                    text = "Tap to start typing…",
+                                                    style = textStyle.copy(color = viewportFg.copy(alpha = 0.38f)),
+                                                )
+                                            }
+                                            inner()
+                                        }
+                                    },
                                 )
                             }
-
-                            BasicTextField(
-                                value = editorValue,
-                                onValueChange = { next ->
-                                    if (!readOnly) pushEdit(next)
-                                    else editorValue = editorValue.copy(selection = next.selection)
-                                },
-                                readOnly = readOnly,
-                                textStyle = textStyle,
-                                cursorBrush = SolidColor(selectionAccent),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .let { if (effectiveWrap) it else it.horizontalScroll(hScroll) }
-                                    .padding(
-                                        start = if (preferences.showLineNumbers) 0.dp else 14.dp,
-                                        end = 14.dp,
-                                    ),
-                                decorationBox = { inner ->
-                                    Box {
-                                        if (currentText.isEmpty()) {
-                                            Text(
-                                                text = "Tap to start typing…",
-                                                style = textStyle.copy(color = viewportFg.copy(alpha = 0.4f)),
-                                            )
-                                        }
-                                        inner()
-                                    }
-                                },
-                            )
                         }
                     }
 
@@ -1015,6 +1059,44 @@ fun EditorApp(
                         }
                     }
 
+                    val handleToolbarAction: (ToolbarActionId) -> Unit = { action ->
+                        when (action) {
+                            ToolbarActionId.UNDO -> if (undoStack.isNotEmpty()) {
+                                redoStack.add(editorValue)
+                                editorValue = undoStack.removeAt(undoStack.lastIndex)
+                            }
+                            ToolbarActionId.REDO -> if (redoStack.isNotEmpty()) {
+                                undoStack.add(editorValue)
+                                editorValue = redoStack.removeAt(redoStack.lastIndex)
+                            }
+                            ToolbarActionId.TAB -> insertAtSelection(preferences.tabMode.text)
+                            ToolbarActionId.SELECT -> selectMode = !selectMode
+                            ToolbarActionId.SELECT_ALL -> {
+                                val isAll = editorValue.selection.start == 0 &&
+                                    editorValue.selection.end == currentText.length &&
+                                    currentText.isNotEmpty()
+                                editorValue = if (isAll) {
+                                    editorValue.copy(selection = TextRange(currentText.length))
+                                } else {
+                                    editorValue.copy(selection = TextRange(0, currentText.length))
+                                }
+                            }
+                            ToolbarActionId.FIND -> findOpen = !findOpen
+                            ToolbarActionId.CLIPBOARD -> scope.launch { drawerState.open() }
+                            ToolbarActionId.WRAP -> {
+                                onUpdatePreferences(preferences.copy(wordWrap = !preferences.wordWrap))
+                            }
+                            ToolbarActionId.CUT -> cutSelection()
+                            ToolbarActionId.COPY -> copySelection()
+                            ToolbarActionId.PASTE -> pasteAtCursor()
+                            ToolbarActionId.SAVE -> saveCurrent()
+                            ToolbarActionId.COLLAPSE -> {
+                                lastVisibleToolbarMode = preferences.toolbarMode
+                                onUpdatePreferences(preferences.copy(toolbarMode = ToolbarMode.HIDDEN))
+                            }
+                        }
+                    }
+
                     if (preferences.toolbarMode == ToolbarMode.DOCKED) {
                         DynamicEditorToolbar(
                             order = preferences.toolbarOrder,
@@ -1025,43 +1107,7 @@ fun EditorApp(
                             selectMode = selectMode,
                             wordWrap = preferences.wordWrap,
                             readOnly = readOnly,
-                            onAction = { action ->
-                                when (action) {
-                                    ToolbarActionId.UNDO -> if (undoStack.isNotEmpty()) {
-                                        redoStack.add(editorValue)
-                                        editorValue = undoStack.removeAt(undoStack.lastIndex)
-                                    }
-                                    ToolbarActionId.REDO -> if (redoStack.isNotEmpty()) {
-                                        undoStack.add(editorValue)
-                                        editorValue = redoStack.removeAt(redoStack.lastIndex)
-                                    }
-                                    ToolbarActionId.TAB -> insertAtSelection(preferences.tabMode.text)
-                                    ToolbarActionId.SELECT -> selectMode = !selectMode
-                                    ToolbarActionId.SELECT_ALL -> {
-                                        val isAll = editorValue.selection.start == 0 &&
-                                            editorValue.selection.end == currentText.length &&
-                                            currentText.isNotEmpty()
-                                        editorValue = if (isAll) {
-                                            editorValue.copy(selection = TextRange(currentText.length))
-                                        } else {
-                                            editorValue.copy(selection = TextRange(0, currentText.length))
-                                        }
-                                    }
-                                    ToolbarActionId.FIND -> findOpen = !findOpen
-                                    ToolbarActionId.CLIPBOARD -> scope.launch { drawerState.open() }
-                                    ToolbarActionId.WRAP -> {
-                                        onUpdatePreferences(preferences.copy(wordWrap = !preferences.wordWrap))
-                                    }
-                                    ToolbarActionId.CUT -> cutSelection()
-                                    ToolbarActionId.COPY -> copySelection()
-                                    ToolbarActionId.PASTE -> pasteAtCursor()
-                                    ToolbarActionId.SAVE -> saveCurrent()
-                                    ToolbarActionId.COLLAPSE -> {
-                                        lastVisibleToolbarMode = ToolbarMode.DOCKED
-                                        onUpdatePreferences(preferences.copy(toolbarMode = ToolbarMode.HIDDEN))
-                                    }
-                                }
-                            },
+                            onAction = handleToolbarAction,
                         )
                     }
                 }
@@ -1129,9 +1175,24 @@ fun EditorApp(
         }
     }
 
+    if (showStoragePrompt) {
+        StoragePermissionDialog(
+            onAllow = {
+                showStoragePrompt = false
+                requestStoragePermission()
+            },
+            onDismiss = {
+                showStoragePrompt = false
+                onUpdatePreferences(preferences.copy(storagePromptSeen = true))
+            },
+        )
+    }
+
     if (showPreferences) {
         PreferencesSheet(
             preferences = preferences,
+            hasStoragePermission = hasStoragePermission,
+            onRequestStoragePermission = { requestStoragePermission() },
             onUpdate = onUpdatePreferences,
             onDismiss = { showPreferences = false },
         )
@@ -1156,7 +1217,6 @@ fun EditorApp(
             onClearAll = {
                 recentFiles.clear()
                 store.saveRecentFiles(emptyList())
-                showMessage("History cleared")
             },
             onDismiss = { showHistory = false },
         )
@@ -1186,9 +1246,6 @@ fun EditorApp(
                     val decoded = TextDocumentEngine.decodeBytes(bytes, nextEnc)
                     editorValue = TextFieldValue(decoded)
                     savedText = decoded
-                    showMessage("Reopened with ${nextEnc.label}")
-                } else {
-                    showMessage("Will save as ${nextEnc.label}")
                 }
             },
             onDismiss = { showEncoding = false },
@@ -1198,10 +1255,7 @@ fun EditorApp(
     if (showLineBreak) {
         LineBreakDialog(
             current = lineBreak,
-            onSelect = { nextLb ->
-                lineBreak = nextLb
-                showMessage("Line breaks set to ${nextLb.label}")
-            },
+            onSelect = { nextLb -> lineBreak = nextLb },
             onDismiss = { showLineBreak = false },
         )
     }
@@ -1213,7 +1267,6 @@ fun EditorApp(
             onJump = { line ->
                 val offset = TextDocumentEngine.lineToOffset(currentText, line)
                 editorValue = editorValue.copy(selection = TextRange(offset))
-                showMessage("Jumped to line $line")
             },
             onDismiss = { showGoToLine = false },
         )
@@ -1305,19 +1358,20 @@ private fun FindReplaceBar(
                     placeholder = { Text("Find") },
                     singleLine = true,
                     isError = error != null,
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.weight(1f),
                 )
                 IconButton(onClick = onPrev, enabled = matchCount > 0) {
-                    Icon(Icons.Outlined.KeyboardArrowUp, contentDescription = "Previous match")
+                    Icon(AppIcons.KeyboardArrowUp, contentDescription = "Previous match")
                 }
                 IconButton(onClick = onNext, enabled = matchCount > 0) {
-                    Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = "Next match")
+                    Icon(AppIcons.KeyboardArrowDown, contentDescription = "Next match")
                 }
                 IconButton(onClick = onToggleReplace) {
-                    Icon(Icons.Outlined.FindReplace, contentDescription = "Toggle replace")
+                    Icon(AppIcons.FindReplace, contentDescription = "Toggle replace")
                 }
                 IconButton(onClick = onClose) {
-                    Icon(Icons.Outlined.Close, contentDescription = "Close find")
+                    Icon(AppIcons.Close, contentDescription = "Close find")
                 }
             }
             Row(
@@ -1359,6 +1413,7 @@ private fun FindReplaceBar(
                         onValueChange = onReplaceQueryChange,
                         placeholder = { Text("Replace") },
                         singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.weight(1f),
                     )
                     TextButton(onClick = onReplaceOne, enabled = !readOnly && matchCount > 0) {
@@ -1389,7 +1444,12 @@ private fun DynamicEditorToolbar(
     val visible = order.filter { it in enabled }
     Row(
         modifier = Modifier
-            .then(if (floating) Modifier else Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer))
+            .then(
+                if (floating) Modifier
+                else Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceContainer)
+            )
             .horizontalScroll(rememberScrollState())
             .padding(horizontal = if (floating) 8.dp else 4.dp, vertical = 2.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),

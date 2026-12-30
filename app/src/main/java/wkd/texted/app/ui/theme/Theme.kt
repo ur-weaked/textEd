@@ -1,16 +1,11 @@
 package wkd.texted.app.ui.theme
 
-import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 
 enum class ThemeMode(val label: String) {
     SYSTEM("System"),
@@ -18,14 +13,7 @@ enum class ThemeMode(val label: String) {
     DARK("Dark"),
 }
 
-enum class AppPalette(val label: String) {
-    DEFAULT("Default"),
-    PAPER("Paper"),
-    SEPIA("Sepia"),
-    SLATE("Slate"),
-}
-
-// Forest Sage (#2E5D4B) default fallback palette when dynamic wallpaper colors are unavailable.
+// Forest Sage (#2E5D4B) light palette with subtle green tint.
 private val ForestSageLightColors = lightColorScheme(
     primary = Color(0xFF2E5D4B),
     onPrimary = Color(0xFFFFFFFF),
@@ -50,6 +38,7 @@ private val ForestSageLightColors = lightColorScheme(
     outlineVariant = Color(0xFFBFC9C3),
 )
 
+// Forest Sage dark palette retaining the muted green tinge.
 private val ForestSageDarkColors = darkColorScheme(
     primary = Color(0xFF97D3B8),
     onPrimary = Color(0xFF003828),
@@ -74,93 +63,35 @@ private val ForestSageDarkColors = darkColorScheme(
     outlineVariant = Color(0xFF404944),
 )
 
-private fun applyPalette(base: ColorScheme, palette: AppPalette, isDark: Boolean): ColorScheme =
-    when (palette) {
-        AppPalette.DEFAULT -> base
-        AppPalette.PAPER -> if (isDark) {
-            base.copy(
-                background = Color(0xFF161513),
-                surface = Color(0xFF161513),
-                surfaceContainerLowest = Color(0xFF12110F),
-                surfaceContainerLow = Color(0xFF1C1B18),
-                surfaceContainer = Color(0xFF22201D),
-                surfaceContainerHigh = Color(0xFF2B2925),
-            )
-        } else {
-            base.copy(
-                background = Color(0xFFFCFCFA),
-                surface = Color(0xFFFCFCFA),
-                surfaceContainerLowest = Color(0xFFFFFFFF),
-                surfaceContainerLow = Color(0xFFF6F6F2),
-                surfaceContainer = Color(0xFFEFEFE9),
-                surfaceContainerHigh = Color(0xFFE9E9E2),
-            )
-        }
-        AppPalette.SEPIA -> if (isDark) {
-            base.copy(
-                primary = Color(0xFFE3BE8A),
-                onPrimary = Color(0xFF3F2809),
-                primaryContainer = Color(0xFF5F4018),
-                onPrimaryContainer = Color(0xFFF6E1C3),
-                background = Color(0xFF1A150F),
-                surface = Color(0xFF1A150F),
-                surfaceContainerLowest = Color(0xFF15100B),
-                surfaceContainerLow = Color(0xFF221B13),
-                surfaceContainer = Color(0xFF282017),
-                surfaceContainerHigh = Color(0xFF32291E),
-                onSurface = Color(0xFFEFE5D6),
-            )
-        } else {
-            base.copy(
-                primary = Color(0xFF7B5524),
-                onPrimary = Color(0xFFFFFFFF),
-                primaryContainer = Color(0xFFF0DBC0),
-                onPrimaryContainer = Color(0xFF2D1C07),
-                background = Color(0xFFF6EFE2),
-                surface = Color(0xFFF6EFE2),
-                surfaceContainerLowest = Color(0xFFFAF4E9),
-                surfaceContainerLow = Color(0xFFEFE6D6),
-                surfaceContainer = Color(0xFFE8DECB),
-                surfaceContainerHigh = Color(0xFFE1D6C1),
-                onSurface = Color(0xFF33291F),
-            )
-        }
-        AppPalette.SLATE -> if (isDark) {
-            base.copy(
-                primary = Color(0xFF9FC7F0),
-                onPrimary = Color(0xFF082B4B),
-                primaryContainer = Color(0xFF1D4264),
-                onPrimaryContainer = Color(0xFFD4E6F9),
-                background = Color(0xFF12161C),
-                surface = Color(0xFF12161C),
-                surfaceContainerLowest = Color(0xFF10141A),
-                surfaceContainerLow = Color(0xFF161B22),
-                surfaceContainer = Color(0xFF1B222B),
-                surfaceContainerHigh = Color(0xFF232C37),
-                onSurface = Color(0xFFE6EDF3),
-            )
-        } else {
-            base.copy(
-                primary = Color(0xFF36587B),
-                onPrimary = Color(0xFFFFFFFF),
-                primaryContainer = Color(0xFFD3E4F6),
-                onPrimaryContainer = Color(0xFF091F35),
-                background = Color(0xFFF1F5F9),
-                surface = Color(0xFFF1F5F9),
-                surfaceContainerLowest = Color(0xFFF8FAFC),
-                surfaceContainerLow = Color(0xFFE9EFF5),
-                surfaceContainer = Color(0xFFE2E9F0),
-                surfaceContainerHigh = Color(0xFFDAE2EB),
-                onSurface = Color(0xFF18222C),
-            )
-        }
-    }
+// Pure black OLED palette: crisp monochrome with zero green tint.
+private val PureBlackMonoColors = darkColorScheme(
+    primary = Color(0xFFE4E4E7),
+    onPrimary = Color(0xFF09090B),
+    primaryContainer = Color(0xFF27272A),
+    onPrimaryContainer = Color(0xFFF4F4F5),
+    secondaryContainer = Color(0xFF1F1F23),
+    onSecondaryContainer = Color(0xFFE4E4E7),
+    tertiaryContainer = Color(0xFF27272A),
+    onTertiaryContainer = Color(0xFFE4E4E7),
+    background = Color(0xFF000000),
+    onBackground = Color(0xFFE4E4E7),
+    surface = Color(0xFF000000),
+    onSurface = Color(0xFFE4E4E7),
+    surfaceVariant = Color(0xFF121214),
+    onSurfaceVariant = Color(0xFFA1A1AA),
+    surfaceContainerLowest = Color(0xFF000000),
+    surfaceContainerLow = Color(0xFF09090B),
+    surfaceContainer = Color(0xFF121214),
+    surfaceContainerHigh = Color(0xFF1A1A1E),
+    surfaceContainerHighest = Color(0xFF242429),
+    outline = Color(0xFF71717A),
+    outlineVariant = Color(0xFF2A2A2F),
+)
 
 @Composable
 fun TextEdTheme(
     themeMode: ThemeMode = ThemeMode.SYSTEM,
     pureBlack: Boolean = false,
-    palette: AppPalette = AppPalette.DEFAULT,
     content: @Composable () -> Unit,
 ) {
     val isDark = when (themeMode) {
@@ -169,32 +100,14 @@ fun TextEdTheme(
         ThemeMode.DARK -> true
     }
 
-    val context = LocalContext.current
-    val baseScheme = when {
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-            if (isDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-        }
+    val colorScheme = when {
+        isDark && pureBlack -> PureBlackMonoColors
         isDark -> ForestSageDarkColors
         else -> ForestSageLightColors
     }
 
-    val paletteScheme = applyPalette(baseScheme, palette, isDark)
-    val finalScheme = if (isDark && pureBlack) {
-        paletteScheme.copy(
-            background = Color.Black,
-            surface = Color.Black,
-            surfaceContainerLowest = Color.Black,
-            surfaceContainerLow = Color(0xFF08080A),
-            surfaceContainer = Color(0xFF0F0F13),
-            surfaceContainerHigh = Color(0xFF16161B),
-            surfaceContainerHighest = Color(0xFF1F1F26),
-        )
-    } else {
-        paletteScheme
-    }
-
     MaterialTheme(
-        colorScheme = finalScheme,
+        colorScheme = colorScheme,
         content = content,
     )
 }
