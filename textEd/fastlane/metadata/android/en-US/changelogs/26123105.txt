@@ -1,0 +1,6 @@
+• In-app Save As browser with folder shortcuts, filter, Charset/LineBreak, and New folder
+• Default save folder option in Preferences under More settings
+• Clipboard opt-in prompt on first copy, cut, or paste (Turn on saves it right away)
+• Multi-line teardrop selection handles with edge auto-scroll and floating menu
+• Fixed History files failing to open or losing storage permission
+• Fixed edited lines overflowing over line numbers
