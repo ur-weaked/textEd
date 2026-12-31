@@ -9,7 +9,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import wkd.texted.app.data.PreferencesStore
-import wkd.texted.app.ui.EditorApp
+import wkd.texted.app.ui.EditorScreen
 import wkd.texted.app.ui.theme.TextEdTheme
 
 class MainActivity : ComponentActivity() {
@@ -27,7 +27,7 @@ class MainActivity : ComponentActivity() {
                 themeMode = prefs.themeMode,
                 pureBlack = prefs.pureBlack,
             ) {
-                EditorApp(
+                EditorScreen(
                     preferences = prefs,
                     onUpdatePreferences = { updated ->
                         prefs = updated
