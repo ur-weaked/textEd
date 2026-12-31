@@ -4,13 +4,17 @@ import android.Manifest
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ContentResolver
+import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.SystemClock
 import android.provider.DocumentsContract
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
@@ -18,8 +22,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -73,9 +81,11 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -87,6 +97,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
@@ -95,6 +106,8 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -112,6 +125,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -176,6 +191,8 @@ private data class PendingLargeFile(
     val uri: Uri,
     val name: String,
     val byteSize: Long,
+    val localPath: String? = null,
+    val fromHistory: Boolean = false,
 )
 
 private class CountingInputStream(input: InputStream) : FilterInputStream(input) {
@@ -210,23 +227,138 @@ private fun hasFullStorageAccess(context: Context): Boolean =
         readGranted && writeGranted
     }
 
-private fun resolvePrimaryExternalFile(uri: Uri): File? {
-    if (uri.scheme == "file") return uri.path?.let { File(it) }
+private fun takePersistableSafPermission(resolver: ContentResolver, uri: Uri) {
+    runCatching {
+        resolver.takePersistableUriPermission(
+            uri,
+            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+        )
+    }.onFailure {
+        runCatching {
+            resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    }
+}
+
+private fun queryMediaStorePath(
+    context: Context,
+    uri: Uri,
+    selection: String? = null,
+    selectionArgs: Array<String>? = null,
+): String? = runCatching {
+    context.contentResolver.query(
+        uri,
+        arrayOf(MediaStore.MediaColumns.DATA),
+        selection,
+        selectionArgs,
+        null,
+    )?.use { cursor ->
+        if (cursor.moveToFirst()) {
+            val idx = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
+            if (idx >= 0 && !cursor.isNull(idx)) {
+                cursor.getString(idx)?.takeIf { it.isNotBlank() }
+            } else null
+        } else null
+    }
+}.getOrNull()
+
+private fun resolveLocalFile(
+    context: Context,
+    uri: Uri,
+    fallbackPath: String? = null,
+): File? {
+    if (!fallbackPath.isNullOrBlank()) {
+        val saved = File(fallbackPath)
+        if (saved.exists()) return saved
+    }
+    if (uri.scheme == "file") {
+        val path = uri.path
+        if (!path.isNullOrBlank()) return File(path)
+    }
     val authority = uri.authority ?: return null
     if (authority == "com.android.externalstorage.documents") {
-        val docId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull() ?: return null
-        val parts = docId.split(":", limit = 2)
-        if (parts.size == 2 && parts[0].equals("primary", ignoreCase = true)) {
-            return File(Environment.getExternalStorageDirectory(), parts[1])
+        val docId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull()
+        if (docId != null) {
+            val parts = docId.split(":", limit = 2)
+            if (parts.size == 2) {
+                val type = parts[0]
+                val rel = parts[1]
+                when {
+                    type.equals("primary", ignoreCase = true) ->
+                        return File(Environment.getExternalStorageDirectory(), rel)
+                    type.equals("home", ignoreCase = true) ->
+                        return File(Environment.getExternalStorageDirectory(), "Documents/$rel")
+                    else -> {
+                        val candidate = File("/storage/$type/$rel")
+                        if (candidate.exists()) return candidate
+                    }
+                }
+            }
         }
     }
     if (authority == "com.android.providers.downloads.documents") {
-        val docId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull() ?: return null
-        if (docId.startsWith("raw:")) {
-            return File(docId.removePrefix("raw:"))
+        val docId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull()
+        if (docId != null) {
+            if (docId.startsWith("raw:")) {
+                return File(docId.removePrefix("raw:"))
+            }
+            val numericId = docId.removePrefix("msf:").toLongOrNull()
+            if (numericId != null) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val dlUri = ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, numericId)
+                    queryMediaStorePath(context, dlUri)?.let { return File(it) }
+                }
+                queryMediaStorePath(
+                    context = context,
+                    uri = MediaStore.Files.getContentUri("external"),
+                    selection = "${MediaStore.MediaColumns._ID}=?",
+                    selectionArgs = arrayOf(numericId.toString()),
+                )?.let { return File(it) }
+                val publicDownload = ContentUris.withAppendedId(
+                    Uri.parse("content://downloads/public_downloads"),
+                    numericId,
+                )
+                queryMediaStorePath(context, publicDownload)?.let { return File(it) }
+            }
         }
     }
-    return null
+    if (authority == "com.android.providers.media.documents") {
+        val docId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull()
+        if (docId != null) {
+            val parts = docId.split(":", limit = 2)
+            if (parts.size == 2) {
+                val contentUri = when (parts[0]) {
+                    "image" -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                    "video" -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                    "audio" -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+                    else -> MediaStore.Files.getContentUri("external")
+                }
+                queryMediaStorePath(
+                    context = context,
+                    uri = contentUri,
+                    selection = "${MediaStore.MediaColumns._ID}=?",
+                    selectionArgs = arrayOf(parts[1]),
+                )?.let { return File(it) }
+            }
+        }
+    }
+    return queryMediaStorePath(context, uri)?.let { File(it) }
+}
+
+private fun isPosInsideSelection(lineIdx: Int, col: Int, range: NormalizedSelection): Boolean {
+    if (lineIdx < range.startLine || lineIdx > range.endLine) return false
+    if (range.startLine == range.endLine) {
+        return if (range.startCol == range.endCol) {
+            col == range.startCol
+        } else {
+            col >= range.startCol && col <= range.endCol
+        }
+    }
+    return when (lineIdx) {
+        range.startLine -> col >= range.startCol
+        range.endLine -> col <= range.endCol
+        else -> true
+    }
 }
 
 private fun computeMaxSegmentLength(lines: List<String>): Int {
@@ -299,6 +431,7 @@ fun EditorScreen(
     val latestPreferences by rememberUpdatedState(preferences)
 
     var fileUri by remember { mutableStateOf<Uri?>(null) }
+    var activeFileLocalPath by remember { mutableStateOf<String?>(null) }
     var fileName by remember { mutableStateOf("textEd") }
     var encoding by remember { mutableStateOf(EncodingOption.UTF_8) }
     var lineBreak by remember { mutableStateOf(LineBreakStyle.LF) }
@@ -325,6 +458,16 @@ fun EditorScreen(
     var selectMode by remember { mutableStateOf(false) }
     var rangeAnchorStart by remember { mutableStateOf<SelectionPos?>(null) }
     var rangeAnchorEnd by remember { mutableStateOf<SelectionPos?>(null) }
+    var activeHandleDrag by remember { mutableStateOf<Boolean?>(null) } // true=start, false=end
+    var dragPointerX by remember { mutableFloatStateOf(0f) }
+    var dragPointerY by remember { mutableFloatStateOf(0f) }
+    var selectionMenuOpen by remember { mutableStateOf(false) }
+    var selectionMenuOffset by remember { mutableStateOf(IntOffset.Zero) }
+    var lastTapLine by remember { mutableIntStateOf(-1) }
+    var lastTapTimeMs by remember { mutableLongStateOf(0L) }
+    var lastTapPos by remember { mutableStateOf(Offset.Zero) }
+    val visibleLayouts = remember { mutableStateMapOf<Int, TextLayoutResult>() }
+    var activeTextLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
 
     // Compact undo/redo supporting both line-level patches and per-word Replace All deltas.
     val undoStack = remember { mutableStateListOf<UndoEntry>() }
@@ -368,6 +511,10 @@ fun EditorScreen(
     var showInfo by remember { mutableStateOf(false) }
     var showSaveConfirm by remember { mutableStateOf(false) }
     var showSaveAsDialog by remember { mutableStateOf(false) }
+    var showDefaultFolderPicker by remember { mutableStateOf(false) }
+    var showClipboardPrompt by remember { mutableStateOf(false) }
+    var clipboardPromptSnoozed by remember { mutableStateOf(false) }
+    var pendingClipboardSnippet by remember { mutableStateOf("") }
     var showStoragePrompt by remember { mutableStateOf(false) }
     var hasStoragePermission by remember { mutableStateOf(hasFullStorageAccess(context)) }
     var pendingLargeFile by remember { mutableStateOf<PendingLargeFile?>(null) }
@@ -409,8 +556,29 @@ fun EditorScreen(
 
     fun clearRangeSelection() {
         selectMode = false
+        selectionMenuOpen = false
+        activeHandleDrag = null
         rangeAnchorStart = null
         rangeAnchorEnd = null
+    }
+
+    fun openWordSelectionAt(lineIdx: Int, col: Int) {
+        val safeIdx = lineIdx.coerceIn(0, (docLines.size - 1).coerceAtLeast(0))
+        val text = docLines.getOrElse(safeIdx) { "" }
+        val (wStart, wEnd) = if (text.isEmpty()) {
+            0 to 0
+        } else {
+            LineBuffer.findWordBounds(text, col.coerceIn(0, text.lastIndex))
+        }
+        selectAllActive = false
+        selectionMenuOpen = false
+        activeHandleDrag = null
+        selectMode = true
+        rangeAnchorStart = SelectionPos(safeIdx, wStart)
+        rangeAnchorEnd = SelectionPos(safeIdx, wEnd)
+        activeLineIndex = safeIdx
+        activeLineField = TextFieldValue(text, selection = TextRange(wStart, wEnd))
+        keyboardController?.hide()
     }
 
     fun refreshLineMetadata(nextContinuations: BooleanArray, recomputeMaxLen: Boolean = false) {
@@ -520,7 +688,7 @@ fun EditorScreen(
     val cursorCol = (activeLineField.selection.start + 1).coerceAtLeast(1)
     val activeRange = normalizeSelection(rangeAnchorStart, rangeAnchorEnd)
 
-    BackHandler(enabled = drawerState.isOpen || menuExpanded || findOpen || showPreferences || selectMode || isDirty) {
+    BackHandler(enabled = drawerState.isOpen || menuExpanded || findOpen || showPreferences || selectionMenuOpen || selectMode || isDirty) {
         when {
             drawerState.isOpen -> scope.launch { drawerState.close() }
             menuExpanded -> {
@@ -532,6 +700,7 @@ fun EditorScreen(
                 replaceOpen = false
             }
             showPreferences -> showPreferences = false
+            selectionMenuOpen -> selectionMenuOpen = false
             selectMode -> clearRangeSelection()
             isDirty -> pendingGuardAction = PendingGuardAction.QuitApp
         }
@@ -907,8 +1076,17 @@ fun EditorScreen(
         if (findOpen) searchVersion++
     }
 
-    fun recordRecent(uri: Uri, name: String, enc: EncodingOption, lb: LineBreakStyle, size: Long, line: Int) {
+    fun recordRecent(
+        uri: Uri,
+        name: String,
+        enc: EncodingOption,
+        lb: LineBreakStyle,
+        size: Long,
+        line: Int,
+        localPath: String? = null,
+    ) {
         val existing = recentFiles.firstOrNull { it.uriString == uri.toString() }
+        val resolvedLocal = localPath?.takeIf { it.isNotBlank() } ?: existing?.localPath
         val entry = RecentFileEntry(
             uriString = uri.toString(),
             name = name,
@@ -918,6 +1096,7 @@ fun EditorScreen(
             lastLine = line,
             pinned = existing?.pinned ?: false,
             lastOpenedMillis = System.currentTimeMillis(),
+            localPath = resolvedLocal,
         )
         recentFiles.removeAll { it.uriString == uri.toString() }
         recentFiles.add(0, entry)
@@ -966,6 +1145,7 @@ fun EditorScreen(
 
     fun resetToEmpty() {
         fileUri = null
+        activeFileLocalPath = null
         fileName = "textEd"
         docLines = arrayListOf("")
         docContinuations = booleanArrayOf(false)
@@ -975,6 +1155,8 @@ fun EditorScreen(
         docVersion++
         activeLineIndex = 0
         activeLineField = TextFieldValue("")
+        activeTextLayout = null
+        visibleLayouts.clear()
         encoding = EncodingOption.UTF_8
         lineBreak = LineBreakStyle.LF
         byteSize = 0L
@@ -1001,23 +1183,21 @@ fun EditorScreen(
         initialLine: Int = 1,
         forcedEncoding: EncodingOption? = null,
         fromHistory: Boolean = false,
+        fallbackLocalPath: String? = null,
     ) {
         scope.launch {
             isBusy = true
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    runCatching {
-                        context.contentResolver.takePersistableUriPermission(
-                            uri,
-                            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
-                        )
-                    }
+                    takePersistableSafPermission(context.contentResolver, uri)
                     val (_, queriedSize) = queryMeta(uri, fallbackName = name)
+                    val resolvedFile = resolveLocalFile(context, uri, fallbackPath = fallbackLocalPath)
+                    val resolvedPath = resolvedFile?.absolutePath ?: fallbackLocalPath
                     var readBytesCount = 0L
                     val stream = runCatching {
                         context.contentResolver.openInputStream(uri)
                     }.getOrNull() ?: if (hasFullStorageAccess(context)) {
-                        resolvePrimaryExternalFile(uri)
+                        resolvedFile
                             ?.takeIf { it.exists() && it.canRead() }
                             ?.let { runCatching { it.inputStream() }.getOrNull() }
                     } else {
@@ -1030,13 +1210,19 @@ fun EditorScreen(
                         doc
                     }
                     val numbers = LineBuffer.buildLogicalLineNumbers(loaded.isContinuation)
-                    val resolvedSize = if (queriedSize > 0L) queriedSize else readBytesCount
-                    Triple(loaded, numbers, resolvedSize)
+                    val resolvedSize = when {
+                        queriedSize > 0L -> queriedSize
+                        resolvedFile != null && resolvedFile.exists() -> resolvedFile.length()
+                        else -> readBytesCount
+                    }
+                    Pair(Triple(loaded, numbers, resolvedSize), resolvedPath)
                 }
             }
             isBusy = false
-            result.onSuccess { (loaded, numbers, resolvedSize) ->
+            result.onSuccess { (docTriple, resolvedPath) ->
+                val (loaded, numbers, resolvedSize) = docTriple
                 fileUri = uri
+                activeFileLocalPath = resolvedPath
                 fileName = name
                 encoding = loaded.encoding
                 lineBreak = loaded.lineBreak
@@ -1045,6 +1231,8 @@ fun EditorScreen(
                 isDirty = false
                 selectAllActive = false
                 clearRangeSelection()
+                visibleLayouts.clear()
+                activeTextLayout = null
                 largeBannerDismissed = false
                 wrapOverrideUnlocked = false
                 undoStack.clear()
@@ -1066,7 +1254,15 @@ fun EditorScreen(
                 activateLine(mappedIdx, 0, requestFocus = false)
                 lazyListState.scrollToItem(mappedIdx)
                 hScroll.scrollTo(0)
-                recordRecent(uri, name, loaded.encoding, loaded.lineBreak, resolvedSize, resolveLogicalLine(numbers, mappedIdx))
+                recordRecent(
+                    uri = uri,
+                    name = name,
+                    enc = loaded.encoding,
+                    lb = loaded.lineBreak,
+                    size = resolvedSize,
+                    line = resolveLogicalLine(numbers, mappedIdx),
+                    localPath = resolvedPath,
+                )
                 if (findOpen) searchVersion++
             }.onFailure {
                 if (fromHistory) {
@@ -1084,13 +1280,15 @@ fun EditorScreen(
         fallbackName: String? = null,
         fallbackSize: Long = 0L,
         fromHistory: Boolean = false,
+        fallbackLocalPath: String? = null,
     ) {
         scope.launch {
             val (name, size) = withContext(Dispatchers.IO) {
+                takePersistableSafPermission(context.contentResolver, uri)
                 queryMeta(uri, fallbackName = fallbackName, fallbackSize = fallbackSize)
             }
             if (TextDocumentEngine.classifyFileTier(size) == FileTier.VERY_LARGE) {
-                pendingLargeFile = PendingLargeFile(uri, name, size)
+                pendingLargeFile = PendingLargeFile(uri, name, size, fallbackLocalPath, fromHistory)
             } else {
                 loadUri(
                     uri = uri,
@@ -1098,15 +1296,16 @@ fun EditorScreen(
                     openReadOnly = false,
                     initialLine = initialLine,
                     fromHistory = fromHistory,
+                    fallbackLocalPath = fallbackLocalPath,
                 )
             }
         }
     }
 
-    fun writeSiblingBackupIfPossibleSync(uri: Uri, name: String): Boolean {
+    fun writeSiblingBackupIfPossibleSync(uri: Uri, name: String, fallbackLocalPath: String? = null): Boolean {
         if (!latestPreferences.autoBackup) return false
         if (!hasFullStorageAccess(context)) return true // skipped due to missing permission
-        val localFile = resolvePrimaryExternalFile(uri) ?: return false
+        val localFile = resolveLocalFile(context, uri, fallbackPath = fallbackLocalPath) ?: return false
         val parent = localFile.parentFile ?: return false
         val backupFile = File(parent, TextDocumentEngine.getBackupFileName(localFile.name.ifEmpty { name }))
         val copied = runCatching {
@@ -1133,37 +1332,58 @@ fun EditorScreen(
         uri: Uri,
         name: String,
         isExistingFile: Boolean = (fileUri != null && fileUri == uri),
+        encOverride: EncodingOption = encoding,
+        lbOverride: LineBreakStyle = lineBreak,
         onSuccess: (() -> Unit)? = null,
     ) {
         val linesSnapshot = ArrayList(docLines)
         val contSnapshot = docContinuations.copyOf()
-        val enc = encoding
-        val lb = lineBreak
         val savedLine = cursorLogicalLine
+        val knownLocalPath = if (uri.scheme == "file") uri.path else if (isExistingFile) activeFileLocalPath else null
         scope.launch {
             isBusy = true
             val result = withContext(Dispatchers.IO) {
                 runCatching {
+                    val resolvedFile = resolveLocalFile(context, uri, fallbackPath = knownLocalPath)
+                    val resolvedPath = resolvedFile?.absolutePath ?: knownLocalPath
                     // Stream sibling ~ backup BEFORE truncating/overwriting the target file.
                     val backupSkipped = if (isExistingFile) {
-                        writeSiblingBackupIfPossibleSync(uri, name)
+                        writeSiblingBackupIfPossibleSync(uri, name, fallbackLocalPath = resolvedPath)
                     } else {
                         false
                     }
-                    val written = context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
-                        LineBuffer.writeDocumentStream(linesSnapshot, contSnapshot, enc, lb, out)
+                    val outStream = runCatching {
+                        if (uri.scheme == "file" && uri.path != null) {
+                            val targetFile = File(uri.path!!)
+                            targetFile.parentFile?.let { if (!it.exists()) it.mkdirs() }
+                            targetFile.outputStream()
+                        } else {
+                            context.contentResolver.openOutputStream(uri, "wt")
+                        }
+                    }.getOrNull() ?: if (hasFullStorageAccess(context)) {
+                        resolvedFile
+                            ?.takeIf { it.exists() || it.parentFile?.exists() == true }
+                            ?.let { runCatching { it.outputStream() }.getOrNull() }
+                    } else {
+                        null
                     } ?: error("Output stream unavailable")
-                    written to backupSkipped
+                    val written = outStream.use { out ->
+                        LineBuffer.writeDocumentStream(linesSnapshot, contSnapshot, encOverride, lbOverride, out)
+                    }
+                    Triple(written, backupSkipped, resolvedPath)
                 }
             }
             isBusy = false
-            result.onSuccess { (writtenBytes, backupSkipped) ->
+            result.onSuccess { (writtenBytes, backupSkipped, resolvedPath) ->
                 fileUri = uri
+                activeFileLocalPath = resolvedPath
                 fileName = name
+                encoding = encOverride
+                lineBreak = lbOverride
                 byteSize = writtenBytes
                 isDirty = false
                 savedUndoDepth = undoStack.size
-                recordRecent(uri, name, enc, lb, writtenBytes, savedLine)
+                recordRecent(uri, name, encOverride, lbOverride, writtenBytes, savedLine, localPath = resolvedPath)
                 if (backupSkipped) {
                     showBackupSkippedNotice()
                 }
@@ -1186,12 +1406,7 @@ fun EditorScreen(
             pendingSaveCallback = null
             scope.launch {
                 val (name, _) = withContext(Dispatchers.IO) {
-                    runCatching {
-                        context.contentResolver.takePersistableUriPermission(
-                            uri,
-                            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
-                        )
-                    }
+                    takePersistableSafPermission(context.contentResolver, uri)
                     queryMeta(uri)
                 }
                 writeToUri(uri, name, isExistingFile = false, onSuccess = cb)
@@ -1240,6 +1455,7 @@ fun EditorScreen(
                             fallbackName = action.entry.name,
                             fallbackSize = action.entry.byteSize,
                             fromHistory = true,
+                            fallbackLocalPath = action.entry.localPath,
                         )
                     }
                     .onFailure {
@@ -1253,6 +1469,16 @@ fun EditorScreen(
         if (isDirty) pendingGuardAction = action else executeGuardAction(action)
     }
 
+    fun maybePromptClipboardOptIn(snippet: String) {
+        if (latestPreferences.saveClipboardHistory ||
+            latestPreferences.clipboardPromptDismissed ||
+            clipboardPromptSnoozed ||
+            showClipboardPrompt
+        ) return
+        pendingClipboardSnippet = snippet
+        showClipboardPrompt = true
+    }
+
     fun copyTextToSystem(text: String) {
         if (text.isEmpty()) return
         val safe = LineBuffer.safeSystemClipboardText(text)
@@ -1262,6 +1488,7 @@ fun EditorScreen(
         runCatching {
             cm?.setPrimaryClip(ClipData.newPlainText("textEd", safe.text))
         }
+        maybePromptClipboardOptIn(safe.text)
     }
 
     fun insertAtSelection(snippet: String) {
@@ -1400,6 +1627,7 @@ fun EditorScreen(
         val payload = fromSystem.ifEmpty { lastCopiedSnippet }
         if (payload.isEmpty()) return
         insertAtSelection(payload)
+        maybePromptClipboardOptIn(payload)
     }
 
     fun jumpToMatch(targetIndex: Int) {
@@ -1464,13 +1692,7 @@ fun EditorScreen(
             ToolbarActionId.TAB -> insertAtSelection(preferences.tabMode.text)
             ToolbarActionId.SELECT -> {
                 if (!selectMode) {
-                    selectMode = true
-                    selectAllActive = false
-                    rangeAnchorStart = SelectionPos(
-                        activeLineIndex.coerceIn(0, (docLines.size - 1).coerceAtLeast(0)),
-                        activeLineField.selection.min.coerceAtLeast(0),
-                    )
-                    rangeAnchorEnd = null
+                    openWordSelectionAt(activeLineIndex, activeLineField.selection.min)
                 } else {
                     clearRangeSelection()
                 }
@@ -1971,11 +2193,110 @@ fun EditorScreen(
                         val minViewportWidth = maxWidth
                         val minViewportHeight = maxHeight
                         val density = LocalDensity.current
+                        val viewportWidthPx = with(density) { minViewportWidth.toPx() }
+                        val viewportHeightPx = with(density) { minViewportHeight.toPx() }
+                        val gutterTotalPx = with(density) { gutterTotalDp.toPx() }
+                        val textStartPadDp = if (preferences.showLineNumbers) 6.dp else 12.dp
+                        val textStartPadPx = with(density) { textStartPadDp.toPx() }
+                        val textLeftPx = gutterTotalPx + textStartPadPx
+                        val lineHeightPx = with(density) { (preferences.fontSizeSp * preferences.lineHeight).sp.toPx() }
+                        val handleSizeDp = (preferences.fontSizeSp * 2).coerceIn(24, 34).dp
+                        val handleSizePx = with(density) { handleSizeDp.toPx() }
+                        val handleTouchDp = 44.dp
+                        val handleTouchPx = with(density) { handleTouchDp.toPx() }
+                        val edgeZonePx = with(density) { 48.dp.toPx() }
                         val estimatedTextWidthDp = (
                             maxSegmentLen.coerceAtMost(LineBuffer.MAX_SEGMENT_CHARS) *
                                 preferences.fontSizeSp * 0.65f + 48f
                             ).dp
                         val contentWidthDp = maxOf(minViewportWidth, gutterTotalDp + estimatedTextWidthDp)
+
+                        fun resolvePosAtViewport(vx: Float, vy: Float): SelectionPos? {
+                            val layoutInfo = lazyListState.layoutInfo
+                            val textItems = layoutInfo.visibleItemsInfo.filter { it.index in 0 until currentLineCount }
+                            if (textItems.isEmpty()) return null
+                            val picked = textItems.firstOrNull { item ->
+                                val top = item.offset - layoutInfo.viewportStartOffset
+                                vy >= top && vy <= top + item.size
+                            } ?: if (vy < (textItems.first().offset - layoutInfo.viewportStartOffset)) {
+                                textItems.first()
+                            } else {
+                                textItems.last()
+                            }
+                            val idx = picked.index
+                            val line = docLines.getOrElse(idx) { "" }
+                            if (line.isEmpty()) return SelectionPos(idx, 0)
+                            val itemTop = picked.offset - layoutInfo.viewportStartOffset
+                            val hPx = if (effectiveWrap) 0f else hScroll.value.toFloat()
+                            val localX = (vx - textLeftPx + hPx).coerceAtLeast(0f)
+                            val localY = (vy - itemTop).coerceAtLeast(0f)
+                            val layout = visibleLayouts[idx]
+                            val col = if (layout != null) {
+                                layout.getOffsetForPosition(
+                                    Offset(localX, localY.coerceIn(0f, layout.size.height.toFloat()))
+                                ).coerceIn(0, line.length)
+                            } else {
+                                val approxCharW = (preferences.fontSizeSp * 0.6f * density.density).coerceAtLeast(4f)
+                                (localX / approxCharW).roundToInt().coerceIn(0, line.length)
+                            }
+                            return SelectionPos(idx, col)
+                        }
+
+                        fun updateDraggedAnchor(isStart: Boolean, vx: Float, vy: Float) {
+                            val targetY = vy - handleSizePx * 0.45f - lineHeightPx * 0.45f
+                            val next = resolvePosAtViewport(vx, targetY) ?: return
+                            if (isStart) {
+                                rangeAnchorStart = next
+                            } else {
+                                rangeAnchorEnd = next
+                            }
+                        }
+
+                        fun openSelectionMenuAt(viewportX: Float, viewportY: Float) {
+                            val menuW = with(density) { 270.dp.toPx() }
+                            val menuH = with(density) { 52.dp.toPx() }
+                            val rawX = (viewportX - menuW / 2f)
+                                .coerceIn(with(density) { 8.dp.toPx() }, (viewportWidthPx - menuW - with(density) { 8.dp.toPx() }).coerceAtLeast(0f))
+                            val rawY = if (viewportY > menuH + with(density) { 24.dp.toPx() }) {
+                                viewportY - menuH - with(density) { 14.dp.toPx() }
+                            } else {
+                                (viewportY + lineHeightPx).coerceAtMost((viewportHeightPx - menuH).coerceAtLeast(0f))
+                            }
+                            selectionMenuOffset = IntOffset(rawX.roundToInt(), rawY.roundToInt())
+                            selectionMenuOpen = true
+                        }
+
+                        // Auto-scroll smoothly while dragging a handle near viewport edges.
+                        LaunchedEffect(activeHandleDrag) {
+                            while (activeHandleDrag != null) {
+                                val draggingStart = activeHandleDrag ?: break
+                                var scrolled = false
+                                val dy = when {
+                                    dragPointerY < edgeZonePx -> -((edgeZonePx - dragPointerY) * 0.45f).coerceIn(6f, 32f)
+                                    dragPointerY > viewportHeightPx - edgeZonePx -> ((dragPointerY - (viewportHeightPx - edgeZonePx)) * 0.45f).coerceIn(6f, 32f)
+                                    else -> 0f
+                                }
+                                if (dy != 0f) {
+                                    lazyListState.scrollBy(dy)
+                                    scrolled = true
+                                }
+                                if (!effectiveWrap) {
+                                    val dx = when {
+                                        dragPointerX < gutterTotalPx + edgeZonePx * 0.6f -> -16f
+                                        dragPointerX > viewportWidthPx - edgeZonePx * 0.6f -> 16f
+                                        else -> 0f
+                                    }
+                                    if (dx != 0f) {
+                                        hScroll.scrollBy(dx)
+                                        scrolled = true
+                                    }
+                                }
+                                if (scrolled) {
+                                    updateDraggedAnchor(draggingStart, dragPointerX, dragPointerY)
+                                }
+                                delay(16)
+                            }
+                        }
 
                         val listContent: @Composable (Modifier) -> Unit = { listMod ->
                             LazyColumn(
@@ -2011,12 +2332,14 @@ fun EditorScreen(
                                                 indication = null,
                                             ) {
                                                 if (selectMode) {
-                                                    val endPos = SelectionPos(idx, line.length)
-                                                    if (rangeAnchorStart == null) {
-                                                        rangeAnchorStart = endPos
+                                                    if (selectionMenuOpen) {
+                                                        selectionMenuOpen = false
                                                     } else {
-                                                        rangeAnchorEnd = endPos
+                                                        clearRangeSelection()
                                                     }
+                                                } else if (selectAllActive) {
+                                                    selectAllActive = false
+                                                    activateLine(idx, line.length, requestFocus = !readOnly)
                                                 } else {
                                                     activateLine(idx, line.length, requestFocus = !readOnly)
                                                 }
@@ -2076,10 +2399,7 @@ fun EditorScreen(
                                         val contentMod = Modifier
                                             .weight(1f)
                                             .clipToBounds()
-                                            .padding(
-                                                start = if (preferences.showLineNumbers) 6.dp else 12.dp,
-                                                end = 16.dp,
-                                            )
+                                            .padding(start = textStartPadDp, end = 16.dp)
 
                                         if (isActive && !readOnly && !selectMode) {
                                             BasicTextField(
@@ -2088,8 +2408,54 @@ fun EditorScreen(
                                                 textStyle = textStyle,
                                                 cursorBrush = SolidColor(selectionAccent),
                                                 singleLine = !effectiveWrap,
+                                                onTextLayout = {
+                                                    activeTextLayout = it
+                                                    visibleLayouts[idx] = it
+                                                },
                                                 modifier = contentMod
                                                     .focusRequester(activeFocusRequester)
+                                                    .pointerInput(idx, docVersion, readOnly) {
+                                                        awaitEachGesture {
+                                                            val down = awaitFirstDown(
+                                                                requireUnconsumed = false,
+                                                                pass = PointerEventPass.Initial,
+                                                            )
+                                                            val downTime = down.uptimeMillis
+                                                            val downPos = down.position
+                                                            var moved = false
+                                                            var upPos = downPos
+                                                            while (true) {
+                                                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                                                if ((change.position - downPos).getDistance() > viewConfiguration.touchSlop) {
+                                                                    moved = true
+                                                                }
+                                                                if (change.changedToUp() || !change.pressed) {
+                                                                    upPos = change.position
+                                                                    break
+                                                                }
+                                                            }
+                                                            val now = SystemClock.uptimeMillis()
+                                                            val pressDur = now - downTime
+                                                            if (!moved && pressDur < viewConfiguration.longPressTimeoutMillis) {
+                                                                val isDouble = lastTapLine == idx &&
+                                                                    (now - lastTapTimeMs) in 1L..viewConfiguration.doubleTapTimeoutMillis &&
+                                                                    (upPos - lastTapPos).getDistance() <= viewConfiguration.touchSlop * 3f
+                                                                if (isDouble) {
+                                                                    lastTapLine = -1
+                                                                    lastTapTimeMs = 0L
+                                                                    val offset = activeTextLayout?.getOffsetForPosition(upPos) ?: 0
+                                                                    openWordSelectionAt(idx, offset)
+                                                                } else {
+                                                                    lastTapLine = idx
+                                                                    lastTapTimeMs = now
+                                                                    lastTapPos = upPos
+                                                                }
+                                                            } else {
+                                                                lastTapLine = -1
+                                                            }
+                                                        }
+                                                    }
                                                     .onPreviewKeyEvent { ev ->
                                                         if (
                                                             ev.type == KeyEventType.KeyDown &&
@@ -2118,22 +2484,25 @@ fun EditorScreen(
                                             )
                                         } else {
                                             val displayText = if (line.isEmpty()) " " else line
-                                            val annotated = remember(displayText, activeRange, rangeAnchorStart, idx, rangeBg) {
+                                            val annotated = remember(displayText, activeRange, idx, rangeBg) {
                                                 buildAnnotatedString {
                                                     append(displayText)
                                                     if (activeRange != null && idx in activeRange.startLine..activeRange.endLine) {
-                                                        val s = if (idx == activeRange.startLine) activeRange.startCol.coerceIn(0, displayText.length) else 0
-                                                        val e = if (idx == activeRange.endLine) activeRange.endCol.coerceIn(0, displayText.length) else displayText.length
-                                                        if (e > s) {
-                                                            addStyle(SpanStyle(background = rangeBg), s, e)
+                                                        if (activeRange.startLine == activeRange.endLine && activeRange.startCol == activeRange.endCol) {
+                                                            // Empty/collapsed selection sliver at column 0
+                                                            val c = activeRange.startCol.coerceIn(0, displayText.lastIndex.coerceAtLeast(0))
+                                                            addStyle(
+                                                                SpanStyle(background = rangeBg),
+                                                                c,
+                                                                (c + 1).coerceAtMost(displayText.length),
+                                                            )
+                                                        } else {
+                                                            val s = if (idx == activeRange.startLine) activeRange.startCol.coerceIn(0, displayText.length) else 0
+                                                            val e = if (idx == activeRange.endLine) activeRange.endCol.coerceIn(0, displayText.length) else displayText.length
+                                                            if (e > s) {
+                                                                addStyle(SpanStyle(background = rangeBg), s, e)
+                                                            }
                                                         }
-                                                    } else if (activeRange == null && rangeAnchorStart?.lineIndex == idx) {
-                                                        val c = rangeAnchorStart!!.col.coerceIn(0, displayText.lastIndex.coerceAtLeast(0))
-                                                        addStyle(
-                                                            SpanStyle(background = rangeBg),
-                                                            c,
-                                                            (c + 1).coerceAtMost(displayText.length),
-                                                        )
                                                     }
                                                 }
                                             }
@@ -2143,33 +2512,42 @@ fun EditorScreen(
                                                 softWrap = effectiveWrap,
                                                 maxLines = if (effectiveWrap) Int.MAX_VALUE else 1,
                                                 overflow = TextOverflow.Clip,
-                                                onTextLayout = { textLayout = it },
-                                                modifier = contentMod.pointerInput(idx, selectMode, line, readOnly) {
+                                                onTextLayout = {
+                                                    textLayout = it
+                                                    visibleLayouts[idx] = it
+                                                },
+                                                modifier = contentMod.pointerInput(idx, selectMode, activeRange, line, readOnly, effectiveWrap) {
                                                     detectTapGestures(
                                                         onTap = { pos ->
+                                                            val now = SystemClock.uptimeMillis()
                                                             val offset = textLayout?.getOffsetForPosition(pos) ?: line.length
                                                             val col = offset.coerceIn(0, line.length)
-                                                            if (selectMode) {
-                                                                val tapped = SelectionPos(idx, col)
-                                                                if (rangeAnchorStart == null) {
-                                                                    rangeAnchorStart = tapped
+                                                            if (selectMode && activeRange != null) {
+                                                                if (isPosInsideSelection(idx, col, activeRange)) {
+                                                                    val itemInfo = lazyListState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == idx }
+                                                                    val itemTop = if (itemInfo != null) {
+                                                                        (itemInfo.offset - lazyListState.layoutInfo.viewportStartOffset).toFloat()
+                                                                    } else {
+                                                                        viewportHeightPx * 0.4f
+                                                                    }
+                                                                    val hPx = if (effectiveWrap) 0f else hScroll.value.toFloat()
+                                                                    openSelectionMenuAt(textLeftPx + pos.x - hPx, itemTop + pos.y)
+                                                                } else if (selectionMenuOpen) {
+                                                                    selectionMenuOpen = false
                                                                 } else {
-                                                                    rangeAnchorEnd = tapped
+                                                                    clearRangeSelection()
                                                                 }
                                                             } else {
+                                                                if (selectAllActive) selectAllActive = false
+                                                                lastTapLine = idx
+                                                                lastTapTimeMs = now
+                                                                lastTapPos = pos
                                                                 activateLine(idx, col, requestFocus = !readOnly)
                                                             }
                                                         },
                                                         onDoubleTap = { pos ->
-                                                            if (!selectMode) {
-                                                                val offset = textLayout?.getOffsetForPosition(pos) ?: 0
-                                                                val (wStart, wEnd) = LineBuffer.findWordBounds(line, offset)
-                                                                activateLine(
-                                                                    index = idx,
-                                                                    selectionRange = TextRange(wStart, wEnd),
-                                                                    requestFocus = !readOnly,
-                                                                )
-                                                            }
+                                                            val offset = textLayout?.getOffsetForPosition(pos) ?: 0
+                                                            openWordSelectionAt(idx, offset)
                                                         },
                                                     )
                                                 },
@@ -2188,11 +2566,12 @@ fun EditorScreen(
                                                 interactionSource = emptyTapInteraction,
                                                 indication = null,
                                             ) {
-                                                val last = (docLines.size - 1).coerceAtLeast(0)
-                                                val lastText = docLines.getOrElse(last) { "" }
                                                 if (selectMode) {
-                                                    rangeAnchorEnd = SelectionPos(last, lastText.length)
+                                                    if (selectionMenuOpen) selectionMenuOpen = false else clearRangeSelection()
                                                 } else {
+                                                    if (selectAllActive) selectAllActive = false
+                                                    val last = (docLines.size - 1).coerceAtLeast(0)
+                                                    val lastText = docLines.getOrElse(last) { "" }
                                                     activateLine(last, lastText.length, requestFocus = !readOnly)
                                                 }
                                             },
@@ -2227,7 +2606,229 @@ fun EditorScreen(
                             }
                         }
 
-                        // Draggable fast scrollbar on the right edge for large files and Range Select mode.
+                        // Stock-style ~30dp teardrop selection handles layered above the editor & gutter.
+                        if (selectMode && activeRange != null) {
+                            val layoutInfo = lazyListState.layoutInfo
+                            val hPx = if (effectiveWrap) 0f else hScroll.value.toFloat()
+                            val isCollapsedEmpty = activeRange.startLine == activeRange.endLine &&
+                                activeRange.startCol == activeRange.endCol
+
+                            fun computeHandleAnchor(lineIdx: Int, col: Int): Offset? {
+                                val itemInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.index == lineIdx } ?: return null
+                                val itemTop = (itemInfo.offset - layoutInfo.viewportStartOffset).toFloat()
+                                val layout = visibleLayouts[lineIdx]
+                                val lineText = docLines.getOrElse(lineIdx) { "" }
+                                val safeCol = if (layout != null) {
+                                    col.coerceIn(0, layout.layoutInput.text.length)
+                                } else {
+                                    col.coerceIn(0, lineText.length)
+                                }
+                                val rect = layout?.getCursorRect(safeCol)
+                                val ax = if (rect != null) {
+                                    textLeftPx + rect.left - hPx
+                                } else {
+                                    textLeftPx + safeCol * preferences.fontSizeSp * 0.6f * density.density - hPx
+                                }
+                                val ay = itemTop + (rect?.bottom ?: lineHeightPx)
+                                return Offset(ax, ay)
+                            }
+
+                            val startAnchor = computeHandleAnchor(activeRange.startLine, activeRange.startCol)
+                                ?: if (activeHandleDrag == true) Offset(dragPointerX + handleSizePx * 0.5f, dragPointerY - handleSizePx * 0.5f) else null
+                            val endAnchor = computeHandleAnchor(activeRange.endLine, activeRange.endCol)
+                                ?: if (activeHandleDrag == false) Offset(dragPointerX - handleSizePx * 0.5f, dragPointerY - handleSizePx * 0.5f) else null
+                            val padInsideTouchX = (handleTouchPx - handleSizePx) * 0.5f
+                            val latestViewportSize by rememberUpdatedState(Offset(viewportWidthPx, viewportHeightPx))
+                            val latestUpdateAnchor by rememberUpdatedState<(Boolean, Float, Float) -> Unit> { isStart, vx, vy ->
+                                updateDraggedAnchor(isStart, vx, vy)
+                            }
+
+                            if (startAnchor != null) {
+                                val rawLeft = startAnchor.x - handleSizePx
+                                val clampedLeft = if (isCollapsedEmpty && startAnchor.x < handleSizePx) {
+                                    0f
+                                } else {
+                                    rawLeft.coerceIn(0f, (viewportWidthPx - handleSizePx).coerceAtLeast(0f))
+                                }
+                                val clampedTop = startAnchor.y.coerceIn(0f, (viewportHeightPx - handleSizePx).coerceAtLeast(0f))
+                                val boxLeft = (clampedLeft - padInsideTouchX).roundToInt()
+                                val boxTop = clampedTop.roundToInt()
+                                val latestStartCenter by rememberUpdatedState(
+                                    Offset(clampedLeft + handleSizePx * 0.5f, clampedTop + handleSizePx * 0.5f)
+                                )
+                                val teardropShape = RoundedCornerShape(
+                                    topStartPercent = 50,
+                                    topEndPercent = 0,
+                                    bottomEndPercent = 50,
+                                    bottomStartPercent = 50,
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .offset { IntOffset(boxLeft, boxTop) }
+                                        .size(width = handleTouchDp, height = handleTouchDp)
+                                        .zIndex(8f)
+                                        .pointerInput(Unit) {
+                                            detectDragGestures(
+                                                onDragStart = {
+                                                    selectionMenuOpen = false
+                                                    activeHandleDrag = true
+                                                    dragPointerX = latestStartCenter.x
+                                                    dragPointerY = latestStartCenter.y
+                                                },
+                                                onDrag = { change, dragAmount ->
+                                                    change.consume()
+                                                    val vp = latestViewportSize
+                                                    dragPointerX = (dragPointerX + dragAmount.x).coerceIn(0f, vp.x)
+                                                    dragPointerY = (dragPointerY + dragAmount.y).coerceIn(0f, vp.y)
+                                                    latestUpdateAnchor(true, dragPointerX, dragPointerY)
+                                                },
+                                                onDragEnd = {
+                                                    activeHandleDrag = null
+                                                    val norm = normalizeSelection(rangeAnchorStart, rangeAnchorEnd)
+                                                    if (norm != null) {
+                                                        rangeAnchorStart = SelectionPos(norm.startLine, norm.startCol)
+                                                        rangeAnchorEnd = SelectionPos(norm.endLine, norm.endCol)
+                                                    }
+                                                },
+                                                onDragCancel = { activeHandleDrag = null },
+                                            )
+                                        },
+                                    contentAlignment = Alignment.TopCenter,
+                                ) {
+                                    Surface(
+                                        shape = teardropShape,
+                                        color = selectionAccent,
+                                        shadowElevation = 3.dp,
+                                        modifier = Modifier.size(handleSizeDp),
+                                    ) {}
+                                }
+                            }
+
+                            if (endAnchor != null) {
+                                val rawLeft = if (isCollapsedEmpty && endAnchor.x < handleSizePx) {
+                                    handleSizePx
+                                } else {
+                                    endAnchor.x
+                                }
+                                val clampedLeft = rawLeft.coerceIn(0f, (viewportWidthPx - handleSizePx).coerceAtLeast(0f))
+                                val clampedTop = endAnchor.y.coerceIn(0f, (viewportHeightPx - handleSizePx).coerceAtLeast(0f))
+                                val boxLeft = (clampedLeft - padInsideTouchX).roundToInt()
+                                val boxTop = clampedTop.roundToInt()
+                                val latestEndCenter by rememberUpdatedState(
+                                    Offset(clampedLeft + handleSizePx * 0.5f, clampedTop + handleSizePx * 0.5f)
+                                )
+                                val teardropShape = RoundedCornerShape(
+                                    topStartPercent = 0,
+                                    topEndPercent = 50,
+                                    bottomEndPercent = 50,
+                                    bottomStartPercent = 50,
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .offset { IntOffset(boxLeft, boxTop) }
+                                        .size(width = handleTouchDp, height = handleTouchDp)
+                                        .zIndex(8f)
+                                        .pointerInput(Unit) {
+                                            detectDragGestures(
+                                                onDragStart = {
+                                                    selectionMenuOpen = false
+                                                    activeHandleDrag = false
+                                                    dragPointerX = latestEndCenter.x
+                                                    dragPointerY = latestEndCenter.y
+                                                },
+                                                onDrag = { change, dragAmount ->
+                                                    change.consume()
+                                                    val vp = latestViewportSize
+                                                    dragPointerX = (dragPointerX + dragAmount.x).coerceIn(0f, vp.x)
+                                                    dragPointerY = (dragPointerY + dragAmount.y).coerceIn(0f, vp.y)
+                                                    latestUpdateAnchor(false, dragPointerX, dragPointerY)
+                                                },
+                                                onDragEnd = {
+                                                    activeHandleDrag = null
+                                                    val norm = normalizeSelection(rangeAnchorStart, rangeAnchorEnd)
+                                                    if (norm != null) {
+                                                        rangeAnchorStart = SelectionPos(norm.startLine, norm.startCol)
+                                                        rangeAnchorEnd = SelectionPos(norm.endLine, norm.endCol)
+                                                    }
+                                                },
+                                                onDragCancel = { activeHandleDrag = null },
+                                            )
+                                        },
+                                    contentAlignment = Alignment.TopCenter,
+                                ) {
+                                    Surface(
+                                        shape = teardropShape,
+                                        color = selectionAccent,
+                                        shadowElevation = 3.dp,
+                                        modifier = Modifier.size(handleSizeDp),
+                                    ) {}
+                                }
+                            }
+                        }
+
+                        // Floating action popup shown ONLY when tapping inside highlighted text.
+                        if (selectionMenuOpen && activeRange != null) {
+                            Popup(
+                                alignment = Alignment.TopStart,
+                                offset = selectionMenuOffset,
+                                onDismissRequest = { selectionMenuOpen = false },
+                                properties = PopupProperties(focusable = true),
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    shadowElevation = 6.dp,
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        TextButton(
+                                            onClick = {
+                                                copySelection()
+                                                clearRangeSelection()
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        ) { Text("Copy", fontSize = 13.sp) }
+                                        if (!readOnly) {
+                                            TextButton(
+                                                onClick = {
+                                                    cutSelection()
+                                                    selectionMenuOpen = false
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                            ) { Text("Cut", fontSize = 13.sp) }
+                                            TextButton(
+                                                onClick = {
+                                                    pasteAtCursor()
+                                                    selectionMenuOpen = false
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                            ) { Text("Paste", fontSize = 13.sp) }
+                                        }
+                                        TextButton(
+                                            onClick = {
+                                                clearRangeSelection()
+                                                selectAllActive = true
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        ) { Text("All", fontSize = 13.sp) }
+                                        TextButton(
+                                            onClick = { clearRangeSelection() },
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        ) {
+                                            Text(
+                                                "Cancel",
+                                                fontSize = 13.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Draggable fast scrollbar on the right edge for large files and selection mode.
                         if (currentLineCount > 30 || selectMode) {
                             val trackHeightPx = with(density) { (minViewportHeight - 16.dp).toPx() }.coerceAtLeast(1f)
                             val thumbHeightDp = 44.dp
@@ -2290,55 +2891,6 @@ fun EditorScreen(
                                     floating = true,
                                     onAction = handleToolbarAction,
                                 )
-                            }
-                        }
-                    }
-                }
-
-                // Compact selection bar when Range Select mode is active.
-                if (selectMode) {
-                    val selectedLineSpan = activeRange?.let { (it.endLine - it.startLine + 1).coerceAtLeast(1) } ?: 0
-                    Surface(
-                        color = MaterialTheme.colorScheme.secondaryContainer,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 4.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = when {
-                                    activeRange == null -> "Select mode · Tap end point"
-                                    selectedLineSpan == 1 -> "1 line selected"
-                                    else -> "$selectedLineSpan lines selected"
-                                },
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                if (activeRange != null) {
-                                    TextButton(
-                                        onClick = { copySelection() },
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                                        modifier = Modifier.height(30.dp),
-                                    ) { Text("Copy", fontSize = 12.sp) }
-                                    if (!readOnly) {
-                                        TextButton(
-                                            onClick = { cutSelection() },
-                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                                            modifier = Modifier.height(30.dp),
-                                        ) { Text("Cut", fontSize = 12.sp) }
-                                    }
-                                }
-                                TextButton(
-                                    onClick = { clearRangeSelection() },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                                    modifier = Modifier.height(30.dp),
-                                ) { Text("Done", fontSize = 12.sp) }
                             }
                         }
                     }
@@ -2433,16 +2985,113 @@ fun EditorScreen(
         val suggested = remember(docVersion, isUntitled, fileName) {
             if (isUntitled) TextDocumentEngine.suggestFileName(docLines, maxChars = 12) else fileName
         }
-        SaveAsFilenameDialog(
-            initialName = suggested,
-            onConfirm = { chosenName ->
-                showSaveAsDialog = false
-                saveAsLauncher.launch(chosenName)
+        if (hasStoragePermission) {
+            val initialDirPath = remember(activeFileLocalPath, preferences.defaultSaveFolder) {
+                activeFileLocalPath
+                    ?.let { File(it).parentFile?.takeIf { dir -> dir.exists() }?.absolutePath }
+                    ?: preferences.defaultSaveFolder
+            }
+            SaveAsBrowserDialog(
+                initialFolder = initialDirPath,
+                initialName = suggested,
+                initialEncoding = encoding,
+                initialLineBreak = lineBreak,
+                autoBackupActive = preferences.autoBackup,
+                onSaveToFile = { targetFile, chosenEnc, chosenLb ->
+                    showSaveAsDialog = false
+                    val cb = pendingSaveCallback
+                    pendingSaveCallback = null
+                    writeToUri(
+                        uri = Uri.fromFile(targetFile),
+                        name = targetFile.name,
+                        isExistingFile = targetFile.exists(),
+                        encOverride = chosenEnc,
+                        lbOverride = chosenLb,
+                        onSuccess = cb,
+                    )
+                },
+                onUseSystemPicker = { chosenName ->
+                    showSaveAsDialog = false
+                    saveAsLauncher.launch(chosenName)
+                },
+                onDismiss = {
+                    showSaveAsDialog = false
+                    pendingSaveCallback = null
+                },
+            )
+        } else {
+            SaveAsFilenameDialog(
+                initialName = suggested,
+                onConfirm = { chosenName ->
+                    showSaveAsDialog = false
+                    saveAsLauncher.launch(chosenName)
+                },
+                onDismiss = {
+                    showSaveAsDialog = false
+                    pendingSaveCallback = null
+                },
+            )
+        }
+    }
+
+    if (showClipboardPrompt) {
+        ClipboardOptInDialog(
+            onTurnOn = {
+                showClipboardPrompt = false
+                onUpdatePreferences(
+                    preferences.copy(
+                        saveClipboardHistory = true,
+                        clipboardPromptDismissed = true,
+                    )
+                )
+                val captured = pendingClipboardSnippet.ifEmpty {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    extractClipText(context, cm)
+                }
+                pendingClipboardSnippet = ""
+                if (captured.isNotEmpty()) {
+                    val updated = TextDocumentEngine.upsertClipboardItem(
+                        existing = clipboardItems.toList(),
+                        rawText = captured,
+                        id = System.currentTimeMillis().toString(),
+                        createdAt = "Just now",
+                    )
+                    clipboardItems.clear()
+                    clipboardItems.addAll(updated)
+                    store.savePinnedClipboard(updated)
+                }
             },
-            onDismiss = {
-                showSaveAsDialog = false
-                pendingSaveCallback = null
+            onNotNow = {
+                showClipboardPrompt = false
+                clipboardPromptSnoozed = true
+                pendingClipboardSnippet = ""
             },
+            onDontShowAgain = {
+                showClipboardPrompt = false
+                pendingClipboardSnippet = ""
+                onUpdatePreferences(preferences.copy(clipboardPromptDismissed = true))
+            },
+            onOpenClipboard = {
+                showClipboardPrompt = false
+                clipboardPromptSnoozed = true
+                pendingClipboardSnippet = ""
+                scope.launch { drawerState.open() }
+            },
+        )
+    }
+
+    if (showDefaultFolderPicker) {
+        DefaultFolderPickerDialog(
+            currentDefault = preferences.defaultSaveFolder,
+            onSelectFolder = { path ->
+                showDefaultFolderPicker = false
+                onUpdatePreferences(preferences.copy(defaultSaveFolder = path))
+            },
+            onResetDefault = {
+                showDefaultFolderPicker = false
+                onUpdatePreferences(preferences.copy(defaultSaveFolder = ""))
+            },
+            onDismiss = { showDefaultFolderPicker = false },
         )
     }
 
@@ -2459,6 +3108,14 @@ fun EditorScreen(
                 onUpdatePreferences(preferences.copy(wordWrap = enable))
             },
             onRequestStoragePermission = { requestStoragePermission() },
+            onPickDefaultFolder = {
+                if (hasStoragePermission) {
+                    showDefaultFolderPicker = true
+                } else {
+                    showNotice("Allow storage access to pick a default folder")
+                    requestStoragePermission()
+                }
+            },
             onUpdate = onUpdatePreferences,
             onDismiss = { showPreferences = false },
         )
@@ -2559,11 +3216,23 @@ fun EditorScreen(
             byteSize = pending.byteSize,
             onReadOnly = {
                 pendingLargeFile = null
-                loadUri(pending.uri, pending.name, openReadOnly = true)
+                loadUri(
+                    uri = pending.uri,
+                    name = pending.name,
+                    openReadOnly = true,
+                    fromHistory = pending.fromHistory,
+                    fallbackLocalPath = pending.localPath,
+                )
             },
             onEditAnyway = {
                 pendingLargeFile = null
-                loadUri(pending.uri, pending.name, openReadOnly = false)
+                loadUri(
+                    uri = pending.uri,
+                    name = pending.name,
+                    openReadOnly = false,
+                    fromHistory = pending.fromHistory,
+                    fallbackLocalPath = pending.localPath,
+                )
             },
             onCancel = { pendingLargeFile = null },
         )

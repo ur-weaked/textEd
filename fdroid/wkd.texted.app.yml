@@ -23,7 +23,14 @@ Builds:
     gradle:
       - yes
 
+  - versionName: 26.12.31e
+    versionCode: 26123105
+    commit: v26.12.31e
+    subdir: app
+    gradle:
+      - yes
+
 AutoUpdateMode: Version
 UpdateCheckMode: Tags
-CurrentVersion: 26.12.29
-CurrentVersionCode: 26122901
+CurrentVersion: 26.12.31e
+CurrentVersionCode: 26123105

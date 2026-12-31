@@ -1,5 +1,6 @@
 package wkd.texted.app.ui
 
+import android.os.Environment
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -17,6 +18,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -24,6 +27,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -48,6 +53,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -59,6 +65,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
@@ -86,6 +93,10 @@ import wkd.texted.app.engine.EncodingOption
 import wkd.texted.app.engine.LineBreakStyle
 import wkd.texted.app.engine.TextDocumentEngine
 import wkd.texted.app.ui.theme.ThemeMode
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.roundToInt
 
 private enum class FullScreenPreferencePage {
@@ -478,6 +489,7 @@ fun PreferencesSheet(
     wrapAutoPaused: Boolean = false,
     onToggleWordWrap: ((Boolean) -> Unit)? = null,
     onRequestStoragePermission: () -> Unit,
+    onPickDefaultFolder: () -> Unit = {},
     onUpdate: (EditorPreferences) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -653,6 +665,54 @@ fun PreferencesSheet(
                             label = "Toolbar",
                             onClick = { fullPage = FullScreenPreferencePage.TOOLBAR },
                         )
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                        )
+                        val folderSubtitle = preferences.defaultSaveFolder
+                            .takeIf { it.isNotBlank() }
+                            ?.let { File(it).name.ifEmpty { it } }
+                            ?: "Documents"
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onPickDefaultFolder() }
+                                .padding(horizontal = 16.dp, vertical = 13.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(
+                                    imageVector = AppIcons.Folder,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Column {
+                                    Text(
+                                        text = "Default save folder",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                    Text(
+                                        text = folderSubtitle,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            Icon(
+                                imageVector = AppIcons.ChevronRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                         if (!hasStoragePermission) {
                             HorizontalDivider(
                                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
@@ -1640,12 +1700,762 @@ fun SaveAsFilenameDialog(
 }
 
 @Composable
+fun ClipboardOptInDialog(
+    onTurnOn: () -> Unit,
+    onNotNow: () -> Unit,
+    onDontShowAgain: () -> Unit,
+    onOpenClipboard: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onNotNow,
+        title = { Text("Turn on Clipboard?") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Auto-saves copies and cuts while open (up to 25 unpinned, 64 KB max). Pinned items stay after closing.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(onClick = onOpenClipboard) {
+                        Text("Open Clipboard", fontSize = 13.sp)
+                    }
+                    TextButton(onClick = onDontShowAgain) {
+                        Text(
+                            "Don't show again",
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onNotNow) { Text("Not now") }
+        },
+        confirmButton = {
+            Button(onClick = onTurnOn) { Text("Turn on") }
+        },
+    )
+}
+
+private val TEXT_EXTENSIONS = setOf(
+    "txt", "md", "markdown", "log", "json", "xml", "yaml", "yml",
+    "ini", "cfg", "conf", "csv", "tsv", "sql", "html", "css",
+    "js", "ts", "jsx", "tsx", "kt", "java", "py", "sh", "c", "cpp", "h", "rs", "go", "toml", "properties", "gradle",
+)
+
+private fun resolveQuickFolders(defaultFolder: String, context: android.content.Context): List<Pair<String, File>> {
+    val root = Environment.getExternalStorageDirectory()
+    val list = mutableListOf<Pair<String, File>>()
+    if (defaultFolder.isNotBlank()) {
+        val df = File(defaultFolder)
+        if (df.exists() && df.isDirectory) {
+            list.add("Default (${df.name.ifEmpty { df.path }})" to df)
+        }
+    }
+    val docs = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
+    if (docs != null) list.add("Documents" to docs)
+    val downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+    if (downloads != null) list.add("Downloads" to downloads)
+    list.add("Internal storage" to root)
+    runCatching {
+        context.getExternalFilesDirs(null)?.forEach { appDir ->
+            if (appDir != null) {
+                val path = appDir.absolutePath
+                val androidIdx = path.indexOf("/Android/")
+                if (androidIdx > 0) {
+                    val volRoot = File(path.substring(0, androidIdx))
+                    if (volRoot.absolutePath != root.absolutePath && volRoot.exists()) {
+                        list.add("SD card (${volRoot.name})" to volRoot)
+                    }
+                }
+            }
+        }
+    }
+    return list.distinctBy { it.second.absolutePath }
+}
+
+private fun sanitizeFileName(raw: String): String = raw
+    .replace(Regex("[\\\\/:*?\"<>|\\u0000-\\u001F]"), " ")
+    .replace(Regex("\\s+"), " ")
+    .trim(' ', '.')
+
+@Composable
+fun SaveAsBrowserDialog(
+    initialFolder: String,
+    initialName: String,
+    initialEncoding: EncodingOption,
+    initialLineBreak: LineBreakStyle,
+    autoBackupActive: Boolean,
+    onSaveToFile: (File, EncodingOption, LineBreakStyle) -> Unit,
+    onUseSystemPicker: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val storageRoot = remember { Environment.getExternalStorageDirectory() }
+    val dateFmt = remember { SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.getDefault()) }
+    val quickFolders = remember(initialFolder) { resolveQuickFolders(initialFolder, context) }
+
+    val startDir = remember(initialFolder) {
+        val candidate = if (initialFolder.isNotBlank()) File(initialFolder) else {
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
+        }
+        when {
+            candidate != null && candidate.exists() && candidate.isDirectory -> candidate
+            else -> storageRoot
+        }
+    }
+
+    var currentDir by remember { mutableStateOf(startDir) }
+    var refreshTick by remember { mutableIntStateOf(0) }
+    var textOnly by remember { mutableStateOf(false) }
+    var nameInput by remember(initialName) { mutableStateOf(initialName) }
+    var selectedEncoding by remember(initialEncoding) { mutableStateOf(initialEncoding) }
+    var selectedLineBreak by remember(initialLineBreak) { mutableStateOf(initialLineBreak) }
+
+    var pathMenuOpen by remember { mutableStateOf(false) }
+    var charsetMenuOpen by remember { mutableStateOf(false) }
+    var lineBreakMenuOpen by remember { mutableStateOf(false) }
+    var showNewFolder by remember { mutableStateOf(false) }
+    var newFolderName by remember { mutableStateOf("") }
+    var pendingOverwriteFile by remember { mutableStateOf<File?>(null) }
+
+    val cleanName = sanitizeFileName(nameInput)
+    val finalName = if (cleanName.contains('.')) cleanName else "$cleanName.txt"
+    val validName = cleanName.isNotEmpty()
+
+    val entries = remember(currentDir.absolutePath, textOnly, refreshTick) {
+        val raw = runCatching { currentDir.listFiles()?.toList().orEmpty() }.getOrDefault(emptyList())
+        val dirs = raw.filter { it.isDirectory && !it.name.startsWith(".") }
+            .sortedBy { it.name.lowercase(Locale.getDefault()) }
+        val files = raw.filter { f ->
+            if (!f.isFile || f.name.startsWith(".")) return@filter false
+            if (!textOnly) true else {
+                val ext = f.extension.lowercase(Locale.getDefault())
+                ext.isEmpty() || ext in TEXT_EXTENSIONS
+            }
+        }.sortedBy { it.name.lowercase(Locale.getDefault()) }
+        dirs + files
+    }
+
+    val lineBreakOptions = remember {
+        listOf(LineBreakStyle.LF, LineBreakStyle.CRLF, LineBreakStyle.CR)
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            tonalElevation = 6.dp,
+            modifier = Modifier
+                .fillMaxWidth(0.95f)
+                .fillMaxHeight(0.86f),
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                // Header: clickable path dropdown + text filter icon
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { pathMenuOpen = true }
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = currentDir.absolutePath,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Icon(
+                                    imageVector = AppIcons.KeyboardArrowDown,
+                                    contentDescription = "Choose folder",
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = pathMenuOpen,
+                                onDismissRequest = { pathMenuOpen = false },
+                            ) {
+                                quickFolders.forEach { (label, dir) ->
+                                    DropdownMenuItem(
+                                        text = { Text(label) },
+                                        leadingIcon = { Icon(AppIcons.Folder, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                        onClick = {
+                                            pathMenuOpen = false
+                                            if (!dir.exists()) runCatching { dir.mkdirs() }
+                                            currentDir = dir
+                                        },
+                                    )
+                                }
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = { Text("System file picker") },
+                                    leadingIcon = { Icon(AppIcons.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                    onClick = {
+                                        pathMenuOpen = false
+                                        onUseSystemPicker(if (validName) finalName else "untitled.txt")
+                                    },
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = { textOnly = !textOnly },
+                            modifier = Modifier.size(38.dp),
+                        ) {
+                            Icon(
+                                imageVector = AppIcons.FilterList,
+                                contentDescription = if (textOnly) "Showing text files" else "Showing all files",
+                                tint = if (textOnly) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+
+                // File & folder list
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surfaceContainerLowest),
+                ) {
+                    val parent = currentDir.parentFile
+                    if (parent != null && currentDir.absolutePath != storageRoot.absolutePath && parent.canRead()) {
+                        item(key = "__parent__") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { currentDir = parent }
+                                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Icon(
+                                    imageVector = AppIcons.Folder,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                                Text(
+                                    text = "..",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                        }
+                    }
+
+                    if (entries.isEmpty()) {
+                        item(key = "__empty__") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 36.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = if (textOnly) "No text files in this folder" else "Empty folder",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    } else {
+                        items(entries, key = { it.absolutePath }) { entry ->
+                            val modified = remember(entry.absolutePath, refreshTick) {
+                                runCatching { dateFmt.format(Date(entry.lastModified())) }.getOrDefault("")
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        if (entry.isDirectory) {
+                                            currentDir = entry
+                                        } else {
+                                            nameInput = entry.name
+                                        }
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (entry.isDirectory) AppIcons.Folder else AppIcons.Description,
+                                    contentDescription = null,
+                                    tint = if (entry.isDirectory) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.size(22.dp),
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = entry.name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (modified.isNotEmpty()) {
+                                        Text(
+                                            text = modified,
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                                        )
+                                    }
+                                }
+                            }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.30f))
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+
+                // Bottom form: Name, Charset, LineBreak + action buttons
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = "Name",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.width(74.dp),
+                            )
+                            OutlinedTextField(
+                                value = nameInput,
+                                onValueChange = { nameInput = it },
+                                singleLine = true,
+                                isError = !validName,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = "Charset",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.width(74.dp),
+                            )
+                            Box(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { charsetMenuOpen = true }
+                                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(selectedEncoding.label, style = MaterialTheme.typography.bodyMedium)
+                                    Icon(AppIcons.KeyboardArrowDown, contentDescription = null, modifier = Modifier.size(18.dp))
+                                }
+                                DropdownMenu(
+                                    expanded = charsetMenuOpen,
+                                    onDismissRequest = { charsetMenuOpen = false },
+                                ) {
+                                    EncodingOption.entries.forEach { enc ->
+                                        DropdownMenuItem(
+                                            text = { Text(enc.label) },
+                                            onClick = {
+                                                selectedEncoding = enc
+                                                charsetMenuOpen = false
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = "LineBreak",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.width(74.dp),
+                            )
+                            Box(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { lineBreakMenuOpen = true }
+                                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    val lbLabel = when (selectedLineBreak) {
+                                        LineBreakStyle.LF -> "LF (Android / Linux)"
+                                        LineBreakStyle.CRLF -> "CRLF (Windows)"
+                                        LineBreakStyle.CR -> "CR (Classic Mac)"
+                                        LineBreakStyle.MIXED -> "LF (Android / Linux)"
+                                    }
+                                    Text(lbLabel, style = MaterialTheme.typography.bodyMedium)
+                                    Icon(AppIcons.KeyboardArrowDown, contentDescription = null, modifier = Modifier.size(18.dp))
+                                }
+                                DropdownMenu(
+                                    expanded = lineBreakMenuOpen,
+                                    onDismissRequest = { lineBreakMenuOpen = false },
+                                ) {
+                                    lineBreakOptions.forEach { lb ->
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    when (lb) {
+                                                        LineBreakStyle.LF -> "LF (Android / Linux)"
+                                                        LineBreakStyle.CRLF -> "CRLF (Windows)"
+                                                        LineBreakStyle.CR -> "CR (Classic Mac)"
+                                                        LineBreakStyle.MIXED -> lb.label
+                                                    }
+                                                )
+                                            },
+                                            onClick = {
+                                                selectedLineBreak = lb
+                                                lineBreakMenuOpen = false
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                IconButton(
+                                    onClick = {
+                                        newFolderName = ""
+                                        showNewFolder = true
+                                    },
+                                    modifier = Modifier.size(40.dp),
+                                ) {
+                                    Icon(
+                                        AppIcons.CreateNewFolder,
+                                        contentDescription = "New folder",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        onUseSystemPicker(if (validName) finalName else "untitled.txt")
+                                    },
+                                    modifier = Modifier.size(40.dp),
+                                ) {
+                                    Icon(
+                                        AppIcons.FolderOpen,
+                                        contentDescription = "System picker",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                TextButton(onClick = onDismiss) { Text("Cancel") }
+                                Button(
+                                    enabled = validName,
+                                    onClick = {
+                                        if (!currentDir.exists()) runCatching { currentDir.mkdirs() }
+                                        val target = File(currentDir, finalName)
+                                        if (target.exists()) {
+                                            pendingOverwriteFile = target
+                                        } else {
+                                            onSaveToFile(target, selectedEncoding, selectedLineBreak)
+                                        }
+                                    },
+                                ) {
+                                    Text("Save")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showNewFolder) {
+        val cleanDir = sanitizeFileName(newFolderName)
+        AlertDialog(
+            onDismissRequest = { showNewFolder = false },
+            title = { Text("New folder") },
+            text = {
+                OutlinedTextField(
+                    value = newFolderName,
+                    onValueChange = { newFolderName = it },
+                    label = { Text("Folder name") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { showNewFolder = false }) { Text("Cancel") }
+            },
+            confirmButton = {
+                Button(
+                    enabled = cleanDir.isNotEmpty(),
+                    onClick = {
+                        val created = File(currentDir, cleanDir)
+                        if (runCatching { created.mkdirs() }.getOrDefault(false) || created.isDirectory) {
+                            currentDir = created
+                            refreshTick++
+                        }
+                        showNewFolder = false
+                    },
+                ) { Text("Create") }
+            },
+        )
+    }
+
+    pendingOverwriteFile?.let { target ->
+        SaveConfirmDialog(
+            fileName = target.name,
+            autoBackupActive = autoBackupActive,
+            hasStoragePermission = true,
+            onConfirm = {
+                pendingOverwriteFile = null
+                onSaveToFile(target, selectedEncoding, selectedLineBreak)
+            },
+            onDismiss = { pendingOverwriteFile = null },
+        )
+    }
+}
+
+@Composable
+fun DefaultFolderPickerDialog(
+    currentDefault: String,
+    onSelectFolder: (String) -> Unit,
+    onResetDefault: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val storageRoot = remember { Environment.getExternalStorageDirectory() }
+    val quickFolders = remember(currentDefault) { resolveQuickFolders(currentDefault, context) }
+    var currentDir by remember(currentDefault) {
+        val candidate = if (currentDefault.isNotBlank()) File(currentDefault) else {
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
+        }
+        mutableStateOf(
+            if (candidate != null && candidate.exists() && candidate.isDirectory) candidate else storageRoot
+        )
+    }
+    var pathMenuOpen by remember { mutableStateOf(false) }
+    var showNewFolder by remember { mutableStateOf(false) }
+    var newFolderName by remember { mutableStateOf("") }
+    var refreshTick by remember { mutableIntStateOf(0) }
+
+    val folders = remember(currentDir.absolutePath, refreshTick) {
+        runCatching {
+            currentDir.listFiles()
+                ?.filter { it.isDirectory && !it.name.startsWith(".") }
+                ?.sortedBy { it.name.lowercase(Locale.getDefault()) }
+                .orEmpty()
+        }.getOrDefault(emptyList())
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            tonalElevation = 6.dp,
+            modifier = Modifier
+                .fillMaxWidth(0.92f)
+                .fillMaxHeight(0.75f),
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Surface(color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { pathMenuOpen = true }
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = currentDir.absolutePath,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Icon(AppIcons.KeyboardArrowDown, contentDescription = null, modifier = Modifier.size(20.dp))
+                            }
+                            DropdownMenu(expanded = pathMenuOpen, onDismissRequest = { pathMenuOpen = false }) {
+                                quickFolders.forEach { (label, dir) ->
+                                    DropdownMenuItem(
+                                        text = { Text(label) },
+                                        leadingIcon = { Icon(AppIcons.Folder, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                        onClick = {
+                                            pathMenuOpen = false
+                                            if (!dir.exists()) runCatching { dir.mkdirs() }
+                                            currentDir = dir
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                        IconButton(onClick = { newFolderName = ""; showNewFolder = true }, modifier = Modifier.size(38.dp)) {
+                            Icon(AppIcons.CreateNewFolder, contentDescription = "New folder", modifier = Modifier.size(20.dp))
+                        }
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surfaceContainerLowest),
+                ) {
+                    val parent = currentDir.parentFile
+                    if (parent != null && currentDir.absolutePath != storageRoot.absolutePath && parent.canRead()) {
+                        item(key = "__parent__") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { currentDir = parent }
+                                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Icon(AppIcons.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+                                Text("..", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                        }
+                    }
+                    items(folders, key = { it.absolutePath }) { dir ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { currentDir = dir }
+                                .padding(horizontal = 14.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Icon(AppIcons.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+                            Text(dir.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.30f))
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(onClick = onResetDefault) { Text("Reset") }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        TextButton(onClick = onDismiss) { Text("Cancel") }
+                        Button(onClick = { onSelectFolder(currentDir.absolutePath) }) { Text("Use folder") }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showNewFolder) {
+        val cleanDir = sanitizeFileName(newFolderName)
+        AlertDialog(
+            onDismissRequest = { showNewFolder = false },
+            title = { Text("New folder") },
+            text = {
+                OutlinedTextField(
+                    value = newFolderName,
+                    onValueChange = { newFolderName = it },
+                    label = { Text("Folder name") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            dismissButton = { TextButton(onClick = { showNewFolder = false }) { Text("Cancel") } },
+            confirmButton = {
+                Button(
+                    enabled = cleanDir.isNotEmpty(),
+                    onClick = {
+                        val created = File(currentDir, cleanDir)
+                        if (runCatching { created.mkdirs() }.getOrDefault(false) || created.isDirectory) {
+                            currentDir = created
+                            refreshTick++
+                        }
+                        showNewFolder = false
+                    },
+                ) { Text("Create") }
+            },
+        )
+    }
+}
+
+@Composable
 fun HelpDialog(onDismiss: () -> Unit) {
     val sections = listOf(
         "Auto-backup (~)" to "When turned on and storage access is granted, every save keeps the previous saved version next to your file with another ~ at the end (e.g. notes.txt~ → notes.txt~~).",
         "Character codes" to "UTF-8 is standard for modern text. UTF-8 BOM adds a byte-order marker some Windows tools expect. UTF-16 LE/BE store 2-byte characters. Windows-1252 and ISO-8859-1 cover legacy Western text.",
         "Line breaks" to "LF (\\n) is standard on Android, Linux, and macOS. CRLF (\\r\\n) is used on Windows. CR (\\r) is for legacy Classic Mac files.",
         "Clipboard" to "Starts off. Turning it on automatically saves text copied or cut in textEd (up to 25 recent items, 64 KB max each; longer items are marked trunc.), replacing the oldest unpinned copy when full. Only pinned items stay saved after closing textEd.",
+        "Selection" to "Tap once to place the cursor. Double-tap a word (or tap Select on the toolbar) to open draggable start/end handles across multiple lines. Tap inside the highlight for Copy, Cut, Paste, All, or Cancel; tap outside to dismiss.",
         "Large files" to "Files 5 MB and larger pause word wrap and highlighting automatically to stay responsive. Dismiss the banner or enable word wrap in Preferences → Viewport to override. Files over 200 MB ask before opening so you can pick Read only.",
     )
     AlertDialog(
