@@ -5,6 +5,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import wkd.texted.app.engine.ClipboardEntry
 import wkd.texted.app.ui.theme.ThemeMode
+import java.io.File
+import java.util.concurrent.Executors
 
 enum class ToolbarMode(val label: String) {
     DOCKED("Docked"),
@@ -95,6 +97,8 @@ data class EditorPreferences(
  */
 class PreferencesStore(context: Context) {
     private val prefs = context.getSharedPreferences("texted_prefs", Context.MODE_PRIVATE)
+    private val pinnedClipboardFile = File(context.filesDir, "pinned_clipboard.json")
+    private val ioExecutor = Executors.newSingleThreadExecutor()
 
     fun load(): EditorPreferences {
         val defaultOrder = ToolbarActionId.entries
@@ -217,7 +221,20 @@ class PreferencesStore(context: Context) {
     }
 
     fun loadPinnedClipboard(): List<ClipboardEntry> {
-        val raw = prefs.getString("pinned_clipboard", null) ?: return emptyList()
+        val raw = if (pinnedClipboardFile.exists()) {
+            runCatching { pinnedClipboardFile.readText(Charsets.UTF_8) }.getOrNull()
+        } else {
+            val legacy = prefs.getString("pinned_clipboard", null)
+            if (legacy != null) {
+                ioExecutor.execute {
+                    runCatching {
+                        pinnedClipboardFile.writeText(legacy, Charsets.UTF_8)
+                        prefs.edit().remove("pinned_clipboard").apply()
+                    }
+                }
+            }
+            legacy
+        } ?: return emptyList()
         return runCatching {
             val arr = JSONArray(raw)
             buildList {
@@ -240,18 +257,28 @@ class PreferencesStore(context: Context) {
     }
 
     fun savePinnedClipboard(items: List<ClipboardEntry>) {
-        val arr = JSONArray()
-        items.filter { it.pinned }.forEach { item ->
-            arr.put(
-                JSONObject()
-                    .put("id", item.id)
-                    .put("text", item.text)
-                    .put("createdAt", item.createdAt)
-                    .put("pinned", true)
-                    .put("truncated", item.truncated)
-            )
+        val snapshot = items.filter { it.pinned }
+        ioExecutor.execute {
+            runCatching {
+                val arr = JSONArray()
+                snapshot.forEach { item ->
+                    arr.put(
+                        JSONObject()
+                            .put("id", item.id)
+                            .put("text", item.text)
+                            .put("createdAt", item.createdAt)
+                            .put("pinned", true)
+                            .put("truncated", item.truncated)
+                    )
+                }
+                val tmp = File(pinnedClipboardFile.parentFile, "pinned_clipboard.json.tmp")
+                tmp.writeText(arr.toString(), Charsets.UTF_8)
+                if (!tmp.renameTo(pinnedClipboardFile)) {
+                    pinnedClipboardFile.writeText(arr.toString(), Charsets.UTF_8)
+                    tmp.delete()
+                }
+            }
         }
-        prefs.edit().putString("pinned_clipboard", arr.toString()).apply()
     }
 
     private fun <T : Enum<T>> enumOrDefault(raw: String?, fallback: T): T {

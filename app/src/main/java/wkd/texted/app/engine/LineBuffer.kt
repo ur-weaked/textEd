@@ -303,6 +303,30 @@ object LineBuffer {
         return total
     }
 
+    fun countUtf8Bytes(lines: List<String>, isContinuation: BooleanArray): Long {
+        if (lines.isEmpty()) return 0L
+        var total = 0L
+        for (i in lines.indices) {
+            if (i > 0 && (i >= isContinuation.size || !isContinuation[i])) total++
+            val s = lines[i]
+            var j = 0
+            while (j < s.length) {
+                val ch = s[j].code
+                when {
+                    ch <= 0x7F -> total += 1L
+                    ch <= 0x7FF -> total += 2L
+                    ch in 0xD800..0xDBFF && j + 1 < s.length && s[j + 1].code in 0xDC00..0xDFFF -> {
+                        total += 4L
+                        j++
+                    }
+                    else -> total += 3L
+                }
+                j++
+            }
+        }
+        return total
+    }
+
     fun countWords(lines: List<String>): Long {
         var count = 0L
         for (line in lines) {

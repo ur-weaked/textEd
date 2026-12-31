@@ -2,6 +2,14 @@
 
 Quick, easy-to-read updates for **textEd**.
 
+## 26.12.31g
+- Fixed Enter duplicating lines from stale keyboard updates across line switches, kept focus on the new line, and added Enter handling when word wrap is off
+- Pasting over a multi-line selection is now one undo step with exact UTF-8 byte tracking
+- Moved pinned clipboard storage to its own background-saved file with automatic migration
+- Updated Info pop-up text to justified layout with first-line indent
+- Disabled the Syntax highlighting toggle in Preferences → Viewport without removing it
+- Removed extra bottom nav-bar padding in Preferences sheet, widened File properties counts to Long, and kept Default folder picker position across rotation
+
 ## 26.12.31f
 - Saving an unchanged file now skips creating a `~` backup and shows a quick notice
 - Reduced drag handle size by 15% while keeping a generous touch area

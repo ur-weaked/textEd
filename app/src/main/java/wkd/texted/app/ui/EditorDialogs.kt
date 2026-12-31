@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -65,6 +64,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -87,6 +87,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextIndent
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -556,7 +557,6 @@ fun PreferencesSheet(
                     .fillMaxWidth()
                     .heightIn(max = maxSheetHeight)
                     .verticalScroll(rememberScrollState())
-                    .navigationBarsPadding()
                     .padding(horizontal = 16.dp)
                     .padding(bottom = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1090,15 +1090,20 @@ private fun ViewportPreferencesContent(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { onUpdate(preferences.copy(syntaxColoring = !preferences.syntaxColoring)) }
                     .padding(horizontal = 16.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Syntax highlighting", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                Text(
+                    text = "Syntax highlighting",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f),
+                )
                 Switch(
-                    checked = preferences.syntaxColoring,
-                    onCheckedChange = { onUpdate(preferences.copy(syntaxColoring = it)) },
+                    checked = false,
+                    onCheckedChange = null,
+                    enabled = false,
                 )
             }
         }
@@ -1434,8 +1439,8 @@ fun PropertiesDialog(
     uriLabel: String,
     byteSize: Long,
     lineCount: Int,
-    wordCount: Int,
-    charCount: Int,
+    wordCount: Long,
+    charCount: Long,
     encoding: EncodingOption,
     lineBreak: LineBreakStyle,
     onDismiss: () -> Unit,
@@ -2397,13 +2402,16 @@ fun DefaultFolderPickerDialog(
     val context = LocalContext.current
     val storageRoot = remember { Environment.getExternalStorageDirectory() }
     val quickFolders = remember(currentDefault) { resolveQuickFolders(currentDefault, context) }
-    var currentDir by remember(currentDefault) {
+    val initialPath = remember(currentDefault) {
         val candidate = if (currentDefault.isNotBlank()) File(currentDefault) else {
             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
         }
-        mutableStateOf(
-            if (candidate != null && candidate.exists() && candidate.isDirectory) candidate else storageRoot
-        )
+        if (candidate != null && candidate.exists() && candidate.isDirectory) candidate.absolutePath else storageRoot.absolutePath
+    }
+    var currentPath by rememberSaveable(currentDefault) { mutableStateOf(initialPath) }
+    val currentDir = remember(currentPath) {
+        val f = File(currentPath)
+        if (f.exists() && f.isDirectory) f else storageRoot
     }
     var pathMenuOpen by remember { mutableStateOf(false) }
     var showNewFolder by remember { mutableStateOf(false) }
@@ -2466,7 +2474,7 @@ fun DefaultFolderPickerDialog(
                                         onClick = {
                                             pathMenuOpen = false
                                             if (!dir.exists()) runCatching { dir.mkdirs() }
-                                            currentDir = dir
+                                            currentPath = dir.absolutePath
                                         },
                                     )
                                 }
@@ -2490,7 +2498,7 @@ fun DefaultFolderPickerDialog(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { currentDir = parent }
+                                    .clickable { currentPath = parent.absolutePath }
                                     .padding(horizontal = 14.dp, vertical = 11.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -2505,7 +2513,7 @@ fun DefaultFolderPickerDialog(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { currentDir = dir }
+                                .clickable { currentPath = dir.absolutePath }
                                 .padding(horizontal = 14.dp, vertical = 11.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -2556,7 +2564,7 @@ fun DefaultFolderPickerDialog(
                     onClick = {
                         val created = File(currentDir, cleanDir)
                         if (runCatching { created.mkdirs() }.getOrDefault(false) || created.isDirectory) {
-                            currentDir = created
+                            currentPath = created.absolutePath
                             refreshTick++
                         }
                         showNewFolder = false
@@ -2661,8 +2669,11 @@ fun InfoDialog(
         },
         text = {
             Text(
-                text = "textEd is a lightweight, fast, private, offline-only text editor built for Android—made to handle everything from quick notes to massive logs and data files effortlessly, with zero ads, accounts, or bloat.",
-                style = MaterialTheme.typography.bodyMedium,
+                text = "A lightweight, fast, private, offline-only text editor built for Android—made to handle everything from quick notes to massive logs and data files effortlessly, with zero ads, accounts, or bloat.",
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    textAlign = TextAlign.Justify,
+                    textIndent = TextIndent(firstLine = 24.sp),
+                ),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         },

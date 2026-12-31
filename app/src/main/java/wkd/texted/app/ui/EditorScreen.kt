@@ -453,6 +453,7 @@ fun EditorScreen(
 
     var activeLineIndex by remember { mutableIntStateOf(0) }
     var activeLineField by remember { mutableStateOf(TextFieldValue("")) }
+    var activeLineEditToken by remember { mutableIntStateOf(0) }
     var focusTrigger by remember { mutableIntStateOf(0) }
     var selectAllActive by remember { mutableStateOf(false) }
     var selectMode by remember { mutableStateOf(false) }
@@ -577,6 +578,7 @@ fun EditorScreen(
         rangeAnchorStart = SelectionPos(safeIdx, wStart)
         rangeAnchorEnd = SelectionPos(safeIdx, wEnd)
         activeLineIndex = safeIdx
+        activeLineEditToken++
         activeLineField = TextFieldValue(text, selection = TextRange(wStart, wEnd))
         keyboardController?.hide()
     }
@@ -744,6 +746,7 @@ fun EditorScreen(
             TextRange(safeCol)
         }
         activeLineIndex = safeIdx
+        activeLineEditToken++
         activeLineField = TextFieldValue(text, selection = range)
         if (requestFocus && !readOnly) {
             focusTrigger++
@@ -767,7 +770,14 @@ fun EditorScreen(
 
     fun pushPatch(patch: LineEditPatch) = pushUndo(UndoEntry.Segment(patch))
 
-    fun applyLineEdit(nextField: TextFieldValue) {
+    fun applyLineEdit(
+        nextField: TextFieldValue,
+        sourceIdx: Int = activeLineIndex,
+        sourceToken: Int = activeLineEditToken,
+    ) {
+        if (sourceIdx != activeLineIndex || sourceToken != activeLineEditToken) {
+            return
+        }
         if (readOnly) {
             activeLineField = activeLineField.copy(selection = nextField.selection)
             return
@@ -824,10 +834,14 @@ fun EditorScreen(
             docVersion++
             val placedText = docLines.getOrElse(targetLine) { "" }
             activeLineIndex = targetLine
+            activeLineEditToken++
             activeLineField = TextFieldValue(
                 placedText,
                 selection = TextRange(targetCol.coerceIn(0, placedText.length)),
             )
+            if (!readOnly && targetLine != oldIdx) {
+                focusTrigger++
+            }
             scope.launch {
                 val visible = lazyListState.layoutInfo.visibleItemsInfo
                 if (visible.none { it.index == targetLine }) {
@@ -963,6 +977,7 @@ fun EditorScreen(
         docVersion++
         val placedText = docLines.getOrElse(targetLine) { "" }
         activeLineIndex = targetLine
+        activeLineEditToken++
         activeLineField = TextFieldValue(
             placedText,
             selection = TextRange(targetCol.coerceIn(0, placedText.length)),
@@ -1157,6 +1172,7 @@ fun EditorScreen(
         maxSegmentLen = 0
         docVersion++
         activeLineIndex = 0
+        activeLineEditToken++
         activeLineField = TextFieldValue("")
         activeTextLayout = null
         visibleLayouts.clear()
@@ -1512,7 +1528,7 @@ fun EditorScreen(
             val (inserted, insertedCont) = LineBuffer.splitNormalizedLines(snippet)
             docLines = inserted
             refreshLineMetadata(insertedCont, recomputeMaxLen = true)
-            byteSize = snippet.length.toLong()
+            byteSize = LineBuffer.countUtf8Bytes(inserted, insertedCont)
             pushPatch(
                 LineEditPatch(
                     startLine = 0,
@@ -1531,13 +1547,59 @@ fun EditorScreen(
             return
         }
         if (activeRange != null) {
-            val sLine = activeRange.startLine
-            val sCol = activeRange.startCol
-            deleteNormalizedRange(activeRange)
-            activateLine(sLine, sCol, requestFocus = false)
-            val text = docLines.getOrElse(sLine) { "" }
-            val safeCol = sCol.coerceIn(0, text.length)
-            applyLineEdit(TextFieldValue(text.replaceRange(safeCol, safeCol, snippet), TextRange(safeCol + snippet.length)))
+            val sLine = activeRange.startLine.coerceIn(0, (docLines.size - 1).coerceAtLeast(0))
+            val eLine = activeRange.endLine.coerceIn(sLine, (docLines.size - 1).coerceAtLeast(0))
+            val oldLines = ArrayList<String>(eLine - sLine + 1)
+            val oldCont = BooleanArray(eLine - sLine + 1)
+            for (i in sLine..eLine) {
+                oldLines.add(docLines[i])
+                oldCont[i - sLine] = docContinuations.getOrElse(i) { false }
+            }
+            val firstLine = docLines[sLine]
+            val lastLine = docLines[eLine]
+            val sCol = activeRange.startCol.coerceIn(0, firstLine.length)
+            val eCol = activeRange.endCol.coerceIn(0, lastLine.length)
+            val prefix = firstLine.substring(0, sCol)
+            val suffix = lastLine.substring(eCol)
+            val combined = prefix + snippet + suffix
+            val (inserted, insertedCont) = LineBuffer.splitNormalizedLines(combined)
+            if (insertedCont.isNotEmpty()) {
+                insertedCont[0] = oldCont.firstOrNull() ?: false
+            }
+            val (prefixLines, _) = LineBuffer.splitNormalizedLines(prefix + snippet)
+            val targetLine = (sLine + prefixLines.lastIndex).coerceIn(0, sLine + inserted.lastIndex)
+            val targetCol = prefixLines.last().length
+
+            val oldBytes = LineBuffer.countUtf8Bytes(oldLines, oldCont)
+            val newBytes = LineBuffer.countUtf8Bytes(inserted, insertedCont)
+            val nextCont = LineBuffer.applySegmentPatch(
+                lines = docLines,
+                continuations = docContinuations,
+                startLine = sLine,
+                removeCount = eLine - sLine + 1,
+                insertLines = inserted,
+                insertContinuations = insertedCont,
+            )
+            refreshLineMetadata(nextCont, recomputeMaxLen = false)
+            val insertedMax = computeMaxSegmentLength(inserted)
+            if (insertedMax > maxSegmentLen) maxSegmentLen = insertedMax
+            byteSize = (byteSize + (newBytes - oldBytes)).coerceAtLeast(0L)
+            pushPatch(
+                LineEditPatch(
+                    startLine = sLine,
+                    oldLines = oldLines,
+                    oldContinuations = oldCont,
+                    newLines = inserted,
+                    newContinuations = insertedCont,
+                    oldLineIndex = sLine,
+                    oldCol = sCol,
+                    newLineIndex = targetLine,
+                    newCol = targetCol,
+                )
+            )
+            clearRangeSelection()
+            docVersion++
+            activateLine(targetLine, targetCol, requestFocus = true)
             return
         }
         val sel = activeLineField.selection
@@ -2427,9 +2489,16 @@ fun EditorScreen(
                                             .padding(start = textStartPadDp, end = 16.dp)
 
                                         if (isActive && !readOnly && !selectMode) {
+                                            val boundToken = activeLineEditToken
                                             BasicTextField(
                                                 value = activeLineField,
-                                                onValueChange = { next -> applyLineEdit(next) },
+                                                onValueChange = { next ->
+                                                    applyLineEdit(
+                                                        nextField = next,
+                                                        sourceIdx = idx,
+                                                        sourceToken = boundToken,
+                                                    )
+                                                },
                                                 textStyle = textStyle,
                                                 cursorBrush = SolidColor(selectionAccent),
                                                 singleLine = !effectiveWrap,
@@ -2482,14 +2551,30 @@ fun EditorScreen(
                                                         }
                                                     }
                                                     .onPreviewKeyEvent { ev ->
-                                                        if (
-                                                            ev.type == KeyEventType.KeyDown &&
+                                                        if (ev.type != KeyEventType.KeyDown) {
+                                                            false
+                                                        } else if (
                                                             ev.key == Key.Backspace &&
                                                             activeLineField.selection.collapsed &&
                                                             activeLineField.selection.start == 0 &&
                                                             activeLineIndex > 0
                                                         ) {
                                                             mergeCurrentLineUp()
+                                                            true
+                                                        } else if (ev.key == Key.Enter && !effectiveWrap) {
+                                                            val sel = activeLineField.selection
+                                                            val curText = activeLineField.text
+                                                            val s = sel.min.coerceIn(0, curText.length)
+                                                            val e = sel.max.coerceIn(s, curText.length)
+                                                            val nextText = curText.replaceRange(s, e, "\n")
+                                                            applyLineEdit(
+                                                                nextField = TextFieldValue(
+                                                                    text = nextText,
+                                                                    selection = TextRange(s + 1),
+                                                                ),
+                                                                sourceIdx = idx,
+                                                                sourceToken = boundToken,
+                                                            )
                                                             true
                                                         } else {
                                                             false
@@ -3172,8 +3257,8 @@ fun EditorScreen(
             uriLabel = fileUri?.toString() ?: "Not saved yet",
             byteSize = byteSize,
             lineCount = logicalLineCount,
-            wordCount = propWordCount.toInt(),
-            charCount = propCharCount.toInt(),
+            wordCount = propWordCount,
+            charCount = propCharCount,
             encoding = encoding,
             lineBreak = lineBreak,
             onDismiss = { showProperties = false },
