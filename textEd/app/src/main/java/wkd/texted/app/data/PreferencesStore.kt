@@ -54,6 +54,7 @@ data class RecentFileEntry(
     val lastLine: Int = 1,
     val pinned: Boolean = false,
     val lastOpenedMillis: Long = System.currentTimeMillis(),
+    val localPath: String? = null,
 )
 
 data class EditorPreferences(
@@ -81,6 +82,9 @@ data class EditorPreferences(
         ToolbarActionId.entries.filter { it.defaultEnabled }.toSet(),
     // Clipboard privacy (starts OFF; turning on auto-saves in-app copies, clears unpinned on exit)
     val saveClipboardHistory: Boolean = false,
+    val clipboardPromptDismissed: Boolean = false,
+    // Default folder for in-app Save As browser (empty string defaults to Documents)
+    val defaultSaveFolder: String = "",
 )
 
 /**
@@ -134,6 +138,8 @@ class PreferencesStore(context: Context) {
             toolbarOrder = fullOrder,
             enabledToolbarActions = if (storedEnabled.isNullOrEmpty()) defaultEnabled else storedEnabled,
             saveClipboardHistory = prefs.getBoolean("save_clipboard_history", false),
+            clipboardPromptDismissed = prefs.getBoolean("clipboard_prompt_dismissed", false),
+            defaultSaveFolder = prefs.getString("default_save_folder", "") ?: "",
         )
     }
 
@@ -158,6 +164,8 @@ class PreferencesStore(context: Context) {
             .putString("toolbar_order", value.toolbarOrder.joinToString(",") { it.name })
             .putString("toolbar_enabled", value.enabledToolbarActions.joinToString(",") { it.name })
             .putBoolean("save_clipboard_history", value.saveClipboardHistory)
+            .putBoolean("clipboard_prompt_dismissed", value.clipboardPromptDismissed)
+            .putString("default_save_folder", value.defaultSaveFolder)
             .apply()
     }
 
@@ -180,6 +188,7 @@ class PreferencesStore(context: Context) {
                                 lastLine = obj.optInt("lastLine", 1),
                                 pinned = obj.optBoolean("pinned", false),
                                 lastOpenedMillis = obj.optLong("lastOpenedMillis", 0L),
+                                localPath = obj.optString("localPath", "").takeIf { it.isNotEmpty() },
                             )
                         )
                     }
@@ -201,6 +210,7 @@ class PreferencesStore(context: Context) {
                     .put("lastLine", item.lastLine)
                     .put("pinned", item.pinned)
                     .put("lastOpenedMillis", item.lastOpenedMillis)
+                    .put("localPath", item.localPath ?: "")
             )
         }
         prefs.edit().putString("recent_files", arr.toString()).apply()

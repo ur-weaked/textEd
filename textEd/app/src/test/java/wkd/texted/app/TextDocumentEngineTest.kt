@@ -13,15 +13,22 @@ import wkd.texted.app.engine.TextDocumentEngine
 
 class TextDocumentEngineTest {
     @Test
-    fun backupFileName_appendsTildeOnce() {
+    fun backupFileName_stacksTilde() {
         assertEquals("notes.txt~", TextDocumentEngine.getBackupFileName("notes.txt"))
-        assertEquals("notes.txt~", TextDocumentEngine.getBackupFileName("notes.txt~"))
+        assertEquals("notes.txt~~", TextDocumentEngine.getBackupFileName("notes.txt~"))
+    }
+
+    @Test
+    fun suggestFileName_preservesCaseAndTakesFirst12Chars() {
+        assertEquals("Meeting Note.txt", TextDocumentEngine.suggestFileName(listOf("", "  Meeting Notes for Team")))
+        assertEquals("a b c d.txt", TextDocumentEngine.suggestFileName(listOf("a/b:c*d?")))
+        assertEquals("untitled.txt", TextDocumentEngine.suggestFileName(listOf("   ", "")))
     }
 
     @Test
     fun classifyFileTier_respectsThresholds() {
         assertEquals(FileTier.NORMAL, TextDocumentEngine.classifyFileTier(1024L))
-        assertEquals(FileTier.LARGE, TextDocumentEngine.classifyFileTier(10L * 1024L * 1024L))
+        assertEquals(FileTier.LARGE, TextDocumentEngine.classifyFileTier(5L * 1024L * 1024L))
         assertEquals(FileTier.VERY_LARGE, TextDocumentEngine.classifyFileTier(201L * 1024L * 1024L))
     }
 
