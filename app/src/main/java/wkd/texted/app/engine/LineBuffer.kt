@@ -24,6 +24,24 @@ data class LineEditPatch(
     val newCol: Int,
 )
 
+/**
+ * Compact per-match delta for per-word undo/redo (used by Replace All).
+ * Stores only the single replaced token coordinates (~60 bytes per match).
+ */
+data class TextDelta(
+    val lineIndex: Int,
+    val col: Int,
+    val oldText: String,
+    val newText: String,
+)
+
+data class ReplaceDeltasResult(
+    val lines: ArrayList<String>,
+    val replacedCount: Int,
+    val deltas: List<TextDelta>,
+    val deltasTruncated: Boolean,
+)
+
 data class LineSearchMatch(
     val lineIndex: Int,
     val startCol: Int,
@@ -53,12 +71,12 @@ object LineBuffer {
      */
     const val MAX_SEGMENT_CHARS: Int = 4_096
 
-    /** Auto-pause soft word wrap at or above 1 MB for instant scrolling. */
-    const val AUTO_DISABLE_WRAP_BYTES: Long = 1L * 1024L * 1024L
+    /** Auto-pause soft word wrap and match/syntax highlighting at or above 5 MB. */
+    const val AUTO_DISABLE_WRAP_BYTES: Long = 5L * 1024L * 1024L
 
     /** Android Binder IPC rejects payloads near ~1 MB with TransactionTooLargeException. */
     const val MAX_SYSTEM_CLIPBOARD_BYTES: Int = 512 * 1024
-    const val MAX_UNDO_PATCHES: Int = 200
+    const val MAX_UNDO_PATCHES: Int = 1_000
 
     /**
      * Streams a file line-by-line from [inputStream] without allocating full-file
@@ -423,6 +441,151 @@ object LineBuffer {
             }
         }
         return out to count
+    }
+
+    /** Replaces all matches and emits sequential per-match [TextDelta] entries for per-word undo. */
+    fun replaceAllWithDeltas(
+        lines: List<String>,
+        query: String,
+        replacement: String,
+        caseSensitive: Boolean = false,
+        wholeWord: Boolean = false,
+        useRegex: Boolean = false,
+        maxDeltas: Int = MAX_UNDO_PATCHES,
+    ): ReplaceDeltasResult {
+        if (query.isEmpty() || lines.isEmpty()) {
+            return ReplaceDeltasResult(ArrayList(lines), 0, emptyList(), false)
+        }
+        val compiled = if (wholeWord || useRegex) {
+            val basePattern = if (useRegex) query else Pattern.quote(query)
+            val wrapped = if (wholeWord) "\\b(?:$basePattern)\\b" else basePattern
+            val flags = if (caseSensitive) 0 else Pattern.CASE_INSENSITIVE or Pattern.UNICODE_CASE
+            try {
+                Pattern.compile(wrapped, flags)
+            } catch (_: Exception) {
+                return ReplaceDeltasResult(ArrayList(lines), 0, emptyList(), false)
+            }
+        } else {
+            null
+        }
+
+        var count = 0
+        var truncated = false
+        val deltas = ArrayList<TextDelta>()
+        val out = ArrayList<String>(lines.size)
+        for (lineIdx in lines.indices) {
+            val line = lines[lineIdx]
+            if (line.isEmpty()) {
+                out.add(line)
+                continue
+            }
+            var shift = 0
+            if (compiled == null) {
+                var start = 0
+                var sb: StringBuilder? = null
+                while (start <= line.length - query.length) {
+                    val idx = line.indexOf(query, startIndex = start, ignoreCase = !caseSensitive)
+                    if (idx < 0) break
+                    if (sb == null) sb = StringBuilder(line.length)
+                    sb.append(line, start, idx).append(replacement)
+                    val oldToken = line.substring(idx, idx + query.length)
+                    if (deltas.size >= maxDeltas) {
+                        deltas.removeAt(0)
+                        truncated = true
+                    }
+                    deltas.add(TextDelta(lineIdx, idx + shift, oldToken, replacement))
+                    shift += replacement.length - oldToken.length
+                    count++
+                    start = idx + query.length
+                }
+                if (sb != null) {
+                    sb.append(line, start, line.length)
+                    out.add(sb.toString())
+                } else {
+                    out.add(line)
+                }
+            } else {
+                val matcher = compiled.matcher(line)
+                val sb = StringBuilder(line.length)
+                var cursor = 0
+                var lineMatched = false
+                while (matcher.find()) {
+                    val s = matcher.start()
+                    val e = matcher.end()
+                    if (s == e) continue
+                    lineMatched = true
+                    val oldToken = line.substring(s, e)
+                    sb.append(line, cursor, s).append(replacement)
+                    if (deltas.size >= maxDeltas) {
+                        deltas.removeAt(0)
+                        truncated = true
+                    }
+                    deltas.add(TextDelta(lineIdx, s + shift, oldToken, replacement))
+                    shift += replacement.length - oldToken.length
+                    cursor = e
+                    count++
+                }
+                if (lineMatched) {
+                    sb.append(line, cursor, line.length)
+                    out.add(sb.toString())
+                } else {
+                    out.add(line)
+                }
+            }
+        }
+        return ReplaceDeltasResult(out, count, deltas, truncated)
+    }
+
+    /** Extracts text between ordered (startLine, startCol) and (endLine, endCol) across lines. */
+    fun extractRangeText(
+        lines: List<String>,
+        isContinuation: BooleanArray,
+        startLine: Int,
+        startCol: Int,
+        endLine: Int,
+        endCol: Int,
+        lineBreak: LineBreakStyle,
+    ): String {
+        if (lines.isEmpty()) return ""
+        val sLine = startLine.coerceIn(0, lines.lastIndex)
+        val eLine = endLine.coerceIn(sLine, lines.lastIndex)
+        if (sLine == eLine) {
+            val text = lines[sLine]
+            val s = startCol.coerceIn(0, text.length)
+            val e = endCol.coerceIn(s, text.length)
+            return text.substring(s, e)
+        }
+        val sep = if (lineBreak == LineBreakStyle.MIXED) "\n" else lineBreak.sequence
+        val sb = StringBuilder()
+        val first = lines[sLine]
+        sb.append(first.substring(startCol.coerceIn(0, first.length)))
+        for (i in (sLine + 1)..eLine) {
+            if (i >= isContinuation.size || !isContinuation[i]) {
+                sb.append(sep)
+            }
+            val row = lines[i]
+            if (i == eLine) {
+                sb.append(row.substring(0, endCol.coerceIn(0, row.length)))
+            } else {
+                sb.append(row)
+            }
+        }
+        return sb.toString()
+    }
+
+    /** Finds word boundaries [start, end) around [col] inside a single line. */
+    fun findWordBounds(line: String, col: Int): Pair<Int, Int> {
+        if (line.isEmpty()) return 0 to 0
+        val idx = col.coerceIn(0, line.lastIndex)
+        val isWordChar: (Char) -> Boolean = { it.isLetterOrDigit() || it == '_' }
+        if (!isWordChar(line[idx])) {
+            return idx to (idx + 1).coerceAtMost(line.length)
+        }
+        var s = idx
+        while (s > 0 && isWordChar(line[s - 1])) s--
+        var e = idx + 1
+        while (e < line.length && isWordChar(line[e])) e++
+        return s to e
     }
 
     /** Prevents Android Binder TransactionTooLargeException when copying very large selections. */

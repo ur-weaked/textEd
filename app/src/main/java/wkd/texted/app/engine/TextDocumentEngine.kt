@@ -51,7 +51,7 @@ data class SearchResult(
 )
 
 object TextDocumentEngine {
-    const val LARGE_FILE_BYTES: Long = 10L * 1024L * 1024L
+    const val LARGE_FILE_BYTES: Long = 5L * 1024L * 1024L
     const val VERY_LARGE_FILE_BYTES: Long = 200L * 1024L * 1024L
     const val CLIPBOARD_UNPINNED_LIMIT: Int = 25
     const val CLIPBOARD_SNIPPET_MAX_BYTES: Int = 64 * 1024
@@ -63,9 +63,21 @@ object TextDocumentEngine {
         else -> FileTier.NORMAL
     }
 
-    /** Appends "~" for sibling backup files without duplicating an existing suffix. */
-    fun getBackupFileName(fileName: String): String =
-        if (fileName.endsWith("~")) fileName else "$fileName~"
+    /** Always appends "~" so editing a backup file creates a stacked backup (e.g. notes.txt~~). */
+    fun getBackupFileName(fileName: String): String = "$fileName~"
+
+    /** Suggests a filename from the first [maxChars] characters of the first non-empty line, keeping case. */
+    fun suggestFileName(lines: List<String>, maxChars: Int = 12): String {
+        val firstNonEmpty = lines.firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+        if (firstNonEmpty.isEmpty()) return "untitled.txt"
+        val rawSlice = firstNonEmpty.take(maxChars.coerceAtLeast(1))
+        val sanitized = rawSlice
+            .replace(Regex("[\\\\/:*?\"<>|\\u0000-\\u001F]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim(' ', '.')
+        if (sanitized.isEmpty()) return "untitled.txt"
+        return if (sanitized.contains('.')) sanitized else "$sanitized.txt"
+    }
 
     fun detectLineBreakStyle(content: String): LineBreakStyle {
         var hasCrlf = false

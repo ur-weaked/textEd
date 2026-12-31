@@ -393,7 +393,7 @@ fun ClipboardDrawerContent(
                                     val meta = buildString {
                                         if (entry.pinned) append("Pinned · ")
                                         append(entry.createdAt)
-                                        if (entry.truncated) append(" · truncated")
+                                        if (entry.truncated) append(" · trunc.")
                                     }
                                     Text(
                                         text = meta,
@@ -475,6 +475,8 @@ fun ClipboardDrawerContent(
 fun PreferencesSheet(
     preferences: EditorPreferences,
     hasStoragePermission: Boolean,
+    wrapAutoPaused: Boolean = false,
+    onToggleWordWrap: ((Boolean) -> Unit)? = null,
     onRequestStoragePermission: () -> Unit,
     onUpdate: (EditorPreferences) -> Unit,
     onDismiss: () -> Unit,
@@ -720,7 +722,12 @@ fun PreferencesSheet(
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     if (fullPage == FullScreenPreferencePage.VIEWPORT) {
-                        ViewportPreferencesContent(preferences, onUpdate)
+                        ViewportPreferencesContent(
+                            preferences = preferences,
+                            wrapAutoPaused = wrapAutoPaused,
+                            onToggleWordWrap = onToggleWordWrap,
+                            onUpdate = onUpdate,
+                        )
                     } else {
                         ToolbarPreferencesContent(preferences, onUpdate)
                     }
@@ -768,6 +775,8 @@ private fun MoreSettingsRow(
 @Composable
 private fun ViewportPreferencesContent(
     preferences: EditorPreferences,
+    wrapAutoPaused: Boolean,
+    onToggleWordWrap: ((Boolean) -> Unit)?,
     onUpdate: (EditorPreferences) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -926,18 +935,35 @@ private fun ViewportPreferencesContent(
                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
                 modifier = Modifier.padding(horizontal = 16.dp),
             )
+            val shownWrap = preferences.wordWrap && !wrapAutoPaused
+            val setWrap: (Boolean) -> Unit = { next ->
+                if (onToggleWordWrap != null) {
+                    onToggleWordWrap(next)
+                } else {
+                    onUpdate(preferences.copy(wordWrap = next))
+                }
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { onUpdate(preferences.copy(wordWrap = !preferences.wordWrap)) }
+                    .clickable { setWrap(!shownWrap) }
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Word wrap", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Word wrap", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                    if (wrapAutoPaused) {
+                        Text(
+                            text = "Paused for files ≥ 5 MB · Turn on to override",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
                 Switch(
-                    checked = preferences.wordWrap,
-                    onCheckedChange = { onUpdate(preferences.copy(wordWrap = it)) },
+                    checked = shownWrap,
+                    onCheckedChange = setWrap,
                 )
             }
             HorizontalDivider(
@@ -1535,13 +1561,92 @@ fun VeryLargeFileDialog(
 }
 
 @Composable
+fun SaveConfirmDialog(
+    fileName: String,
+    autoBackupActive: Boolean,
+    hasStoragePermission: Boolean,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val note = when {
+        autoBackupActive && hasStoragePermission ->
+            "This will overwrite $fileName and keep the previous version as ${TextDocumentEngine.getBackupFileName(fileName)}."
+        autoBackupActive && !hasStoragePermission ->
+            "This will overwrite $fileName. Backup (~) will be skipped without storage access."
+        else ->
+            "This will overwrite $fileName with your latest edits."
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Save file?") },
+        text = { Text(note) },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+        confirmButton = {
+            Button(onClick = onConfirm) { Text("Save") }
+        },
+    )
+}
+
+@Composable
+fun SaveAsFilenameDialog(
+    initialName: String,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var nameInput by remember(initialName) { mutableStateOf(initialName) }
+    val cleanName = nameInput
+        .replace(Regex("[\\\\/:*?\"<>|\\u0000-\\u001F]"), " ")
+        .replace(Regex("\\s+"), " ")
+        .trim(' ', '.')
+    val valid = cleanName.isNotEmpty()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Save as") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = nameInput,
+                    onValueChange = { nameInput = it },
+                    label = { Text("File name") },
+                    singleLine = true,
+                    isError = !valid,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    text = "Next, choose where to save the file.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+        confirmButton = {
+            Button(
+                enabled = valid,
+                onClick = {
+                    val finalName = if (cleanName.contains('.')) cleanName else "$cleanName.txt"
+                    onConfirm(finalName)
+                },
+            ) {
+                Text("Continue")
+            }
+        },
+    )
+}
+
+@Composable
 fun HelpDialog(onDismiss: () -> Unit) {
     val sections = listOf(
-        "Auto-backup (~)" to "When turned on and storage access is granted, every save keeps the previous saved version next to your file with a ~ at the end.",
+        "Auto-backup (~)" to "When turned on and storage access is granted, every save keeps the previous saved version next to your file with another ~ at the end (e.g. notes.txt~ → notes.txt~~).",
         "Character codes" to "UTF-8 is standard for modern text. UTF-8 BOM adds a byte-order marker some Windows tools expect. UTF-16 LE/BE store 2-byte characters. Windows-1252 and ISO-8859-1 cover legacy Western text.",
         "Line breaks" to "LF (\\n) is standard on Android, Linux, and macOS. CRLF (\\r\\n) is used on Windows. CR (\\r) is for legacy Classic Mac files.",
-        "Clipboard" to "Starts off. Turning it on automatically saves text copied or cut in textEd (up to 25 recent items, 64 KB max each), replacing the oldest unpinned copy when full. Only pinned items stay saved after closing textEd.",
-        "Large files" to "Large files pause word wrap and syntax highlighting automatically to stay responsive. Files over 200 MB ask before opening so you can pick Read only.",
+        "Clipboard" to "Starts off. Turning it on automatically saves text copied or cut in textEd (up to 25 recent items, 64 KB max each; longer items are marked trunc.), replacing the oldest unpinned copy when full. Only pinned items stay saved after closing textEd.",
+        "Large files" to "Files 5 MB and larger pause word wrap and highlighting automatically to stay responsive. Dismiss the banner or enable word wrap in Preferences → Viewport to override. Files over 200 MB ask before opening so you can pick Read only.",
     )
     AlertDialog(
         onDismissRequest = onDismiss,
