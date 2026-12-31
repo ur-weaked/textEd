@@ -54,6 +54,7 @@ object TextDocumentEngine {
     const val LARGE_FILE_BYTES: Long = 5L * 1024L * 1024L
     const val VERY_LARGE_FILE_BYTES: Long = 200L * 1024L * 1024L
     const val CLIPBOARD_UNPINNED_LIMIT: Int = 25
+    const val CLIPBOARD_PINNED_LIMIT: Int = 20
     const val CLIPBOARD_SNIPPET_MAX_BYTES: Int = 64 * 1024
     const val MAX_STORED_MATCHES: Int = 100_000
 

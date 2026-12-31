@@ -88,10 +88,6 @@ object AppIcons {
         vec("CreateNewFolder", "M20,6h-8l-2,-2H4C2.89,4 2.01,4.89 2.01,6L2,18c0,1.11 0.89,2 2,2h16c1.11,0 2,-0.89 2,-2V8c0,-1.11 -0.89,-2 -2,-2zM20,18H4V6h5.17l2,2H20v10zM12,14h2v2h2v-2h2v-2h-2v-2h-2v2h-2v2z")
     }
 
-    val FilterList: ImageVector by lazy {
-        vec("FilterList", "M10,18h4v-2h-4v2zM3,6v2h18V6H3zM6,13h12v-2H6v2z")
-    }
-
     val Folder: ImageVector by lazy {
         vec("Folder", "M10,4H4C2.9,4 2.01,4.9 2.01,6L2,18c0,1.1 0.9,2 2,2h16c1.1,0 2,-0.9 2,-2V8c0,-1.1 -0.9,-2 -2,-2h-8l-2,-2z")
     }

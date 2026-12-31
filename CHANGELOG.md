@@ -2,6 +2,15 @@
 
 Quick, easy-to-read updates for **textEd**.
 
+## 26.12.31f
+- Saving an unchanged file now skips creating a `~` backup and shows a quick notice
+- Reduced drag handle size by 15% while keeping a generous touch area
+- Polished Save As file browser with 20 dp dialog spacing, removed filter icon, and added a draggable scrollbar
+- Updated Preferences sheet with M3 Expressive 2 dp segmented cards, standalone Default save folder card, stronger card contrast, 32×4 dp handle, and 75% max height with scroll
+- Clipboard opt-in dialog now uses a Don't show again checkbox, and toggling history in the drawer silences future prompts
+- Capped pinned clipboard items at 20 (pin button disables silently when full) and stopped rewriting pinned storage on unpinned copies
+- Reworked Info pop-up with monochrome app icon, tight title/version layout, and README summary; updated Clipboard help entry
+
 ## 26.12.31e
 - Added an in-app Save As file browser with quick-jump paths, text-file filter, Charset and LineBreak pickers, New folder, and overwrite confirmation
 - Added a Default save folder setting in Preferences under More settings

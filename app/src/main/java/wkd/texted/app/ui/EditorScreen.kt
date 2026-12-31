@@ -601,6 +601,7 @@ fun EditorScreen(
         if (snippet == lastRecordedClip && now - lastRecordedAtMs < 300L) return
         lastRecordedClip = snippet
         lastRecordedAtMs = now
+        val previousPinned = clipboardItems.filter { it.pinned }
         val updated = TextDocumentEngine.upsertClipboardItem(
             existing = clipboardItems.toList(),
             rawText = snippet,
@@ -609,7 +610,9 @@ fun EditorScreen(
         )
         clipboardItems.clear()
         clipboardItems.addAll(updated)
-        store.savePinnedClipboard(updated)
+        if (updated.filter { it.pinned } != previousPinned) {
+            store.savePinnedClipboard(updated)
+        }
     }
 
     // Listen to system clipboard changes while history is ON so native Copy/Cut popups also save.
@@ -1340,14 +1343,22 @@ fun EditorScreen(
         val contSnapshot = docContinuations.copyOf()
         val savedLine = cursorLogicalLine
         val knownLocalPath = if (uri.scheme == "file") uri.path else if (isExistingFile) activeFileLocalPath else null
+        val currentFileUri = fileUri
+        val currentLocalPath = activeFileLocalPath
+        val wasDirty = isDirty
+        val formatChanged = (encOverride != encoding || lbOverride != lineBreak)
         scope.launch {
             isBusy = true
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     val resolvedFile = resolveLocalFile(context, uri, fallbackPath = knownLocalPath)
                     val resolvedPath = resolvedFile?.absolutePath ?: knownLocalPath
-                    // Stream sibling ~ backup BEFORE truncating/overwriting the target file.
-                    val backupSkipped = if (isExistingFile) {
+                    val sameOpenFile = currentFileUri != null && (
+                        currentFileUri == uri || (resolvedPath != null && currentLocalPath == resolvedPath)
+                        )
+                    val shouldBackup = isExistingFile && (!sameOpenFile || wasDirty || formatChanged)
+                    // Stream sibling ~ backup BEFORE truncating/overwriting when the file will actually change.
+                    val backupSkipped = if (shouldBackup) {
                         writeSiblingBackupIfPossibleSync(uri, name, fallbackLocalPath = resolvedPath)
                     } else {
                         false
@@ -1425,6 +1436,8 @@ fun EditorScreen(
         val uri = fileUri
         if (uri == null) {
             launchSaveAs()
+        } else if (!isDirty) {
+            showNotice("No changes to save")
         } else {
             showSaveConfirm = true
         }
@@ -1728,11 +1741,21 @@ fun EditorScreen(
                 items = clipboardItems.toList(),
                 historyEnabled = preferences.saveClipboardHistory,
                 onToggleHistory = { enabled ->
-                    onUpdatePreferences(preferences.copy(saveClipboardHistory = enabled))
+                    onUpdatePreferences(
+                        preferences.copy(
+                            saveClipboardHistory = enabled,
+                            clipboardPromptDismissed = true,
+                        )
+                    )
                 },
                 onInsert = { snippet -> insertAtSelection(snippet) },
                 onCopy = { snippet -> copyTextToSystem(snippet) },
                 onTogglePin = { id ->
+                    val target = clipboardItems.firstOrNull { it.id == id } ?: return@ClipboardDrawerContent
+                    val pinnedCount = clipboardItems.count { it.pinned }
+                    if (!target.pinned && pinnedCount >= TextDocumentEngine.CLIPBOARD_PINNED_LIMIT) {
+                        return@ClipboardDrawerContent
+                    }
                     val updated = clipboardItems.map {
                         if (it.id == id) it.copy(pinned = !it.pinned) else it
                     }
@@ -1741,12 +1764,14 @@ fun EditorScreen(
                     store.savePinnedClipboard(updated)
                 },
                 onDelete = { id ->
+                    val wasPinned = clipboardItems.any { it.id == id && it.pinned }
                     clipboardItems.removeAll { it.id == id }
-                    store.savePinnedClipboard(clipboardItems.toList())
+                    if (wasPinned) {
+                        store.savePinnedClipboard(clipboardItems.toList())
+                    }
                 },
                 onClearUnpinned = {
                     clipboardItems.removeAll { !it.pinned }
-                    store.savePinnedClipboard(clipboardItems.toList())
                 },
                 onClose = { scope.launch { drawerState.close() } },
             )
@@ -2200,7 +2225,7 @@ fun EditorScreen(
                         val textStartPadPx = with(density) { textStartPadDp.toPx() }
                         val textLeftPx = gutterTotalPx + textStartPadPx
                         val lineHeightPx = with(density) { (preferences.fontSizeSp * preferences.lineHeight).sp.toPx() }
-                        val handleSizeDp = (preferences.fontSizeSp * 2).coerceIn(24, 34).dp
+                        val handleSizeDp = (preferences.fontSizeSp * 1.7f).roundToInt().coerceIn(20, 29).dp
                         val handleSizePx = with(density) { handleSizeDp.toPx() }
                         val handleTouchDp = 44.dp
                         val handleTouchPx = with(density) { handleTouchDp.toPx() }
@@ -3050,6 +3075,7 @@ fun EditorScreen(
                 }
                 pendingClipboardSnippet = ""
                 if (captured.isNotEmpty()) {
+                    val previousPinned = clipboardItems.filter { it.pinned }
                     val updated = TextDocumentEngine.upsertClipboardItem(
                         existing = clipboardItems.toList(),
                         rawText = captured,
@@ -3058,24 +3084,19 @@ fun EditorScreen(
                     )
                     clipboardItems.clear()
                     clipboardItems.addAll(updated)
-                    store.savePinnedClipboard(updated)
+                    if (updated.filter { it.pinned } != previousPinned) {
+                        store.savePinnedClipboard(updated)
+                    }
                 }
             },
-            onNotNow = {
-                showClipboardPrompt = false
-                clipboardPromptSnoozed = true
-                pendingClipboardSnippet = ""
-            },
-            onDontShowAgain = {
+            onNotNow = { dontShowAgain ->
                 showClipboardPrompt = false
                 pendingClipboardSnippet = ""
-                onUpdatePreferences(preferences.copy(clipboardPromptDismissed = true))
-            },
-            onOpenClipboard = {
-                showClipboardPrompt = false
-                clipboardPromptSnoozed = true
-                pendingClipboardSnippet = ""
-                scope.launch { drawerState.open() }
+                if (dontShowAgain) {
+                    onUpdatePreferences(preferences.copy(clipboardPromptDismissed = true))
+                } else {
+                    clipboardPromptSnoozed = true
+                }
             },
         )
     }

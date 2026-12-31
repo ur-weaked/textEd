@@ -1,12 +1,14 @@
 package wkd.texted.app.ui
 
 import android.os.Environment
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,11 +17,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -27,6 +32,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -50,23 +56,30 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
@@ -75,12 +88,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
+import kotlinx.coroutines.launch
 import wkd.texted.app.BuildConfig
+import wkd.texted.app.R
 import wkd.texted.app.data.EditorPreferences
 import wkd.texted.app.data.RecentFileEntry
 import wkd.texted.app.data.TabMode
@@ -260,6 +276,8 @@ fun ClipboardDrawerContent(
     val sorted = remember(items) {
         items.filter { it.pinned } + items.filterNot { it.pinned }
     }
+    val pinnedCount = remember(sorted) { sorted.count { it.pinned } }
+    val pinnedLimitReached = pinnedCount >= TextDocumentEngine.CLIPBOARD_PINNED_LIMIT
     val hasUnpinned = sorted.any { !it.pinned }
 
     ModalDrawerSheet(
@@ -312,7 +330,7 @@ fun ClipboardDrawerContent(
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
-                            text = "• Auto-saves text you copy or cut (up to 25 items, 64 KB each).",
+                            text = "• Saves text you copy, cut, or paste (up to 25 unpinned, 64 KB max each).",
                             fontSize = 13.sp,
                             lineHeight = 18.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -324,7 +342,7 @@ fun ClipboardDrawerContent(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Text(
-                            text = "• Pinned items stay saved; unpinned clear on exit.",
+                            text = "• Up to 20 pinned items stay saved; unpinned clear on exit.",
                             fontSize = 13.sp,
                             lineHeight = 18.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -412,15 +430,20 @@ fun ClipboardDrawerContent(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                     Row {
+                                        val canTogglePin = entry.pinned || !pinnedLimitReached
                                         IconButton(
                                             onClick = { onTogglePin(entry.id) },
+                                            enabled = canTogglePin,
                                             modifier = Modifier.size(30.dp),
                                         ) {
                                             Icon(
                                                 AppIcons.PushPin,
                                                 contentDescription = if (entry.pinned) "Unpin item" else "Pin item",
-                                                tint = if (entry.pinned) MaterialTheme.colorScheme.primary
-                                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                tint = when {
+                                                    entry.pinned -> MaterialTheme.colorScheme.primary
+                                                    !canTogglePin -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                                },
                                                 modifier = Modifier.size(16.dp),
                                             )
                                         }
@@ -481,6 +504,19 @@ fun ClipboardDrawerContent(
  * - App card: Theme segmented button, conditional Pure black toggle, Automatic backup toggle, Toolbar position segmented button.
  * - More settings card: Viewport & Toolbar rows that open full-screen settings pages.
  */
+@Composable
+private fun prefsCardColor(): Color {
+    val cs = MaterialTheme.colorScheme
+    return if (cs.background.luminance() > 0.5f) cs.surfaceContainerLowest else cs.surfaceContainerHigh
+}
+
+private fun prefsItemShape(index: Int, count: Int): RoundedCornerShape = when {
+    count <= 1 -> RoundedCornerShape(24.dp)
+    index == 0 -> RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 4.dp, bottomEnd = 4.dp)
+    index == count - 1 -> RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp, bottomStart = 20.dp, bottomEnd = 20.dp)
+    else -> RoundedCornerShape(4.dp)
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PreferencesSheet(
@@ -495,6 +531,8 @@ fun PreferencesSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var fullPage by remember { mutableStateOf(FullScreenPreferencePage.NONE) }
+    val maxSheetHeight = (LocalConfiguration.current.screenHeightDp * 0.75f).dp
+    val cardColor = prefsCardColor()
 
     if (fullPage == FullScreenPreferencePage.NONE) {
         ModalBottomSheet(
@@ -505,29 +543,34 @@ fun PreferencesSheet(
             dragHandle = {
                 Box(
                     modifier = Modifier
-                        .padding(top = 12.dp, bottom = 6.dp)
-                        .width(40.dp)
+                        .padding(top = 12.dp, bottom = 8.dp)
+                        .width(32.dp)
                         .height(4.dp)
                         .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)),
+                        .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)),
                 )
             },
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                    .heightIn(max = maxSheetHeight)
+                    .verticalScroll(rememberScrollState())
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
                         text = "Preferences",
-                        style = MaterialTheme.typography.headlineSmall,
+                        style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                     )
                     IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
@@ -539,18 +582,20 @@ fun PreferencesSheet(
                     text = "App",
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 2.dp),
+                    modifier = Modifier.padding(start = 6.dp),
                 )
 
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
+                val appCount = if (preferences.themeMode == ThemeMode.DARK) 4 else 3
+                var appIdx = 0
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Surface(
+                        shape = prefsItemShape(appIdx++, appCount),
+                        color = cardColor,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
                         Column(
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(
                                 text = "Theme",
@@ -563,17 +608,19 @@ fun PreferencesSheet(
                                 onSelect = { idx -> onUpdate(preferences.copy(themeMode = ThemeMode.entries[idx])) },
                             )
                         }
+                    }
 
-                        if (preferences.themeMode == ThemeMode.DARK) {
-                            HorizontalDivider(
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
-                                modifier = Modifier.padding(horizontal = 16.dp),
-                            )
+                    if (preferences.themeMode == ThemeMode.DARK) {
+                        Surface(
+                            shape = prefsItemShape(appIdx++, appCount),
+                            color = cardColor,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable { onUpdate(preferences.copy(pureBlack = !preferences.pureBlack)) }
-                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
@@ -588,17 +635,18 @@ fun PreferencesSheet(
                                 )
                             }
                         }
+                    }
 
-                        HorizontalDivider(
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
-                            modifier = Modifier.padding(horizontal = 16.dp),
-                        )
-
+                    Surface(
+                        shape = prefsItemShape(appIdx++, appCount),
+                        color = cardColor,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable { onUpdate(preferences.copy(autoBackup = !preferences.autoBackup)) }
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -612,15 +660,16 @@ fun PreferencesSheet(
                                 onCheckedChange = { onUpdate(preferences.copy(autoBackup = it)) },
                             )
                         }
+                    }
 
-                        HorizontalDivider(
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
-                            modifier = Modifier.padding(horizontal = 16.dp),
-                        )
-
+                    Surface(
+                        shape = prefsItemShape(appIdx, appCount),
+                        color = cardColor,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
                         Column(
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(
                                 text = "Toolbar position",
@@ -642,105 +691,108 @@ fun PreferencesSheet(
                     text = "More settings",
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 2.dp),
+                    modifier = Modifier.padding(start = 6.dp),
                 )
 
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Surface(
+                        shape = prefsItemShape(0, 2),
+                        color = cardColor,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
                         MoreSettingsRow(
                             icon = AppIcons.Article,
                             label = "Viewport",
                             onClick = { fullPage = FullScreenPreferencePage.VIEWPORT },
                         )
-                        HorizontalDivider(
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
-                            modifier = Modifier.padding(horizontal = 16.dp),
-                        )
+                    }
+                    Surface(
+                        shape = prefsItemShape(1, 2),
+                        color = cardColor,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
                         MoreSettingsRow(
                             icon = AppIcons.Toolbar,
                             label = "Toolbar",
                             onClick = { fullPage = FullScreenPreferencePage.TOOLBAR },
                         )
-                        HorizontalDivider(
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
-                            modifier = Modifier.padding(horizontal = 16.dp),
+                    }
+                }
+
+                val folderSubtitle = preferences.defaultSaveFolder
+                    .takeIf { it.isNotBlank() }
+                    ?.let { File(it).name.ifEmpty { it } }
+                    ?: "Documents"
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = cardColor,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onPickDefaultFolder() }
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Icon(
+                            imageVector = AppIcons.Folder,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(22.dp),
                         )
-                        val folderSubtitle = preferences.defaultSaveFolder
-                            .takeIf { it.isNotBlank() }
-                            ?.let { File(it).name.ifEmpty { it } }
-                            ?: "Documents"
+                        Text(
+                            text = "Default save folder",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = folderSubtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(end = 2.dp),
+                        )
+                        Icon(
+                            imageVector = AppIcons.ChevronRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+
+                if (!hasStoragePermission) {
+                    Surface(
+                        shape = RoundedCornerShape(24.dp),
+                        color = cardColor,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { onPickDefaultFolder() }
-                                .padding(horizontal = 16.dp, vertical = 13.dp),
+                                .clickable { onRequestStoragePermission() }
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Icon(
-                                    imageVector = AppIcons.Folder,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(20.dp),
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Storage access",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Medium,
                                 )
-                                Column {
-                                    Text(
-                                        text = "Default save folder",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Medium,
-                                    )
-                                    Text(
-                                        text = folderSubtitle,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
+                                Text(
+                                    text = "Needed for large files and ~ backups",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                             }
-                            Icon(
-                                imageVector = AppIcons.ChevronRight,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        if (!hasStoragePermission) {
-                            HorizontalDivider(
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
-                                modifier = Modifier.padding(horizontal = 16.dp),
-                            )
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { onRequestStoragePermission() }
-                                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Storage access",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Medium,
-                                    )
-                                    Text(
-                                        text = "Needed for large files and ~ backups",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                TextButton(onClick = onRequestStoragePermission) {
-                                    Text("Allow")
-                                }
+                            TextButton(onClick = onRequestStoragePermission) {
+                                Text("Allow")
                             }
                         }
                     }
@@ -807,7 +859,7 @@ private fun MoreSettingsRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 16.dp),
+            .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
@@ -971,17 +1023,18 @@ private fun ViewportPreferencesContent(
         )
     }
 
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column {
+    val toggleCardColor = prefsCardColor()
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Surface(
+            shape = prefsItemShape(0, 3),
+            color = toggleCardColor,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable { onUpdate(preferences.copy(showLineNumbers = !preferences.showLineNumbers)) }
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -991,23 +1044,25 @@ private fun ViewportPreferencesContent(
                     onCheckedChange = { onUpdate(preferences.copy(showLineNumbers = it)) },
                 )
             }
-            HorizontalDivider(
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
-                modifier = Modifier.padding(horizontal = 16.dp),
-            )
-            val shownWrap = preferences.wordWrap && !wrapAutoPaused
-            val setWrap: (Boolean) -> Unit = { next ->
-                if (onToggleWordWrap != null) {
-                    onToggleWordWrap(next)
-                } else {
-                    onUpdate(preferences.copy(wordWrap = next))
-                }
+        }
+        val shownWrap = preferences.wordWrap && !wrapAutoPaused
+        val setWrap: (Boolean) -> Unit = { next ->
+            if (onToggleWordWrap != null) {
+                onToggleWordWrap(next)
+            } else {
+                onUpdate(preferences.copy(wordWrap = next))
             }
+        }
+        Surface(
+            shape = prefsItemShape(1, 3),
+            color = toggleCardColor,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable { setWrap(!shownWrap) }
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -1026,15 +1081,17 @@ private fun ViewportPreferencesContent(
                     onCheckedChange = setWrap,
                 )
             }
-            HorizontalDivider(
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
-                modifier = Modifier.padding(horizontal = 16.dp),
-            )
+        }
+        Surface(
+            shape = prefsItemShape(2, 3),
+            color = toggleCardColor,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable { onUpdate(preferences.copy(syntaxColoring = !preferences.syntaxColoring)) }
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -1702,52 +1759,47 @@ fun SaveAsFilenameDialog(
 @Composable
 fun ClipboardOptInDialog(
     onTurnOn: () -> Unit,
-    onNotNow: () -> Unit,
-    onDontShowAgain: () -> Unit,
-    onOpenClipboard: () -> Unit,
+    onNotNow: (dontShowAgain: Boolean) -> Unit,
 ) {
+    var dontShowAgain by remember { mutableStateOf(false) }
     AlertDialog(
-        onDismissRequest = onNotNow,
+        onDismissRequest = { onNotNow(dontShowAgain) },
         title = { Text("Turn on Clipboard?") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Auto-saves copies and cuts while open (up to 25 unpinned, 64 KB max). Pinned items stay after closing.",
+                    text = "Saves text you copy, cut, or paste while open. Keeps up to 25 unpinned items and up to 20 pinned items, capped at 64 KB each.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { dontShowAgain = !dontShowAgain }
+                        .padding(vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    TextButton(onClick = onOpenClipboard) {
-                        Text("Open Clipboard", fontSize = 13.sp)
-                    }
-                    TextButton(onClick = onDontShowAgain) {
-                        Text(
-                            "Don't show again",
-                            fontSize = 13.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                    Checkbox(
+                        checked = dontShowAgain,
+                        onCheckedChange = { dontShowAgain = it },
+                    )
+                    Text(
+                        text = "Don't show again",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
                 }
             }
         },
         dismissButton = {
-            TextButton(onClick = onNotNow) { Text("Not now") }
+            TextButton(onClick = { onNotNow(dontShowAgain) }) { Text("Not now") }
         },
         confirmButton = {
             Button(onClick = onTurnOn) { Text("Turn on") }
         },
     )
 }
-
-private val TEXT_EXTENSIONS = setOf(
-    "txt", "md", "markdown", "log", "json", "xml", "yaml", "yml",
-    "ini", "cfg", "conf", "csv", "tsv", "sql", "html", "css",
-    "js", "ts", "jsx", "tsx", "kt", "java", "py", "sh", "c", "cpp", "h", "rs", "go", "toml", "properties", "gradle",
-)
 
 private fun resolveQuickFolders(defaultFolder: String, context: android.content.Context): List<Pair<String, File>> {
     val root = Environment.getExternalStorageDirectory()
@@ -1813,7 +1865,6 @@ fun SaveAsBrowserDialog(
 
     var currentDir by remember { mutableStateOf(startDir) }
     var refreshTick by remember { mutableIntStateOf(0) }
-    var textOnly by remember { mutableStateOf(false) }
     var nameInput by remember(initialName) { mutableStateOf(initialName) }
     var selectedEncoding by remember(initialEncoding) { mutableStateOf(initialEncoding) }
     var selectedLineBreak by remember(initialLineBreak) { mutableStateOf(initialLineBreak) }
@@ -1825,22 +1876,25 @@ fun SaveAsBrowserDialog(
     var newFolderName by remember { mutableStateOf("") }
     var pendingOverwriteFile by remember { mutableStateOf<File?>(null) }
 
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+
     val cleanName = sanitizeFileName(nameInput)
     val finalName = if (cleanName.contains('.')) cleanName else "$cleanName.txt"
     val validName = cleanName.isNotEmpty()
 
-    val entries = remember(currentDir.absolutePath, textOnly, refreshTick) {
+    val entries = remember(currentDir.absolutePath, refreshTick) {
         val raw = runCatching { currentDir.listFiles()?.toList().orEmpty() }.getOrDefault(emptyList())
         val dirs = raw.filter { it.isDirectory && !it.name.startsWith(".") }
             .sortedBy { it.name.lowercase(Locale.getDefault()) }
-        val files = raw.filter { f ->
-            if (!f.isFile || f.name.startsWith(".")) return@filter false
-            if (!textOnly) true else {
-                val ext = f.extension.lowercase(Locale.getDefault())
-                ext.isEmpty() || ext in TEXT_EXTENSIONS
-            }
-        }.sortedBy { it.name.lowercase(Locale.getDefault()) }
+        val files = raw.filter { it.isFile && !it.name.startsWith(".") }
+            .sortedBy { it.name.lowercase(Locale.getDefault()) }
         dirs + files
+    }
+
+    val showParentRow = remember(currentDir.absolutePath) {
+        val parent = currentDir.parentFile
+        parent != null && currentDir.absolutePath != storageRoot.absolutePath && parent.canRead()
     }
 
     val lineBreakOptions = remember {
@@ -1852,84 +1906,72 @@ fun SaveAsBrowserDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Surface(
-            shape = RoundedCornerShape(24.dp),
+            shape = RoundedCornerShape(28.dp),
             color = MaterialTheme.colorScheme.surfaceContainerLow,
             tonalElevation = 6.dp,
             modifier = Modifier
-                .fillMaxWidth(0.95f)
-                .fillMaxHeight(0.86f),
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 20.dp)
+                .fillMaxHeight(0.84f),
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
-                // Header: clickable path dropdown + text filter icon
+                // Header: clickable path dropdown (scaled 20dp dialog margin)
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainer,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Row(
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                            .padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 14.dp),
                     ) {
-                        Box(modifier = Modifier.weight(1f)) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable { pathMenuOpen = true }
-                                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(
-                                    text = currentDir.absolutePath,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Icon(
-                                    imageVector = AppIcons.KeyboardArrowDown,
-                                    contentDescription = "Choose folder",
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            }
-                            DropdownMenu(
-                                expanded = pathMenuOpen,
-                                onDismissRequest = { pathMenuOpen = false },
-                            ) {
-                                quickFolders.forEach { (label, dir) ->
-                                    DropdownMenuItem(
-                                        text = { Text(label) },
-                                        leadingIcon = { Icon(AppIcons.Folder, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                                        onClick = {
-                                            pathMenuOpen = false
-                                            if (!dir.exists()) runCatching { dir.mkdirs() }
-                                            currentDir = dir
-                                        },
-                                    )
-                                }
-                                HorizontalDivider()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { pathMenuOpen = true }
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = currentDir.absolutePath,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Icon(
+                                imageVector = AppIcons.KeyboardArrowDown,
+                                contentDescription = "Choose folder",
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = pathMenuOpen,
+                            onDismissRequest = { pathMenuOpen = false },
+                        ) {
+                            quickFolders.forEach { (label, dir) ->
                                 DropdownMenuItem(
-                                    text = { Text("System file picker") },
-                                    leadingIcon = { Icon(AppIcons.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                    text = { Text(label) },
+                                    leadingIcon = { Icon(AppIcons.Folder, contentDescription = null, modifier = Modifier.size(18.dp)) },
                                     onClick = {
                                         pathMenuOpen = false
-                                        onUseSystemPicker(if (validName) finalName else "untitled.txt")
+                                        if (!dir.exists()) runCatching { dir.mkdirs() }
+                                        currentDir = dir
+                                        scope.launch { listState.scrollToItem(0) }
                                     },
                                 )
                             }
-                        }
-                        IconButton(
-                            onClick = { textOnly = !textOnly },
-                            modifier = Modifier.size(38.dp),
-                        ) {
-                            Icon(
-                                imageVector = AppIcons.FilterList,
-                                contentDescription = if (textOnly) "Showing text files" else "Showing all files",
-                                tint = if (textOnly) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp),
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text("System file picker") },
+                                leadingIcon = { Icon(AppIcons.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                onClick = {
+                                    pathMenuOpen = false
+                                    onUseSystemPicker(if (validName) finalName else "untitled.txt")
+                                },
                             )
                         }
                     }
@@ -1937,115 +1979,192 @@ fun SaveAsBrowserDialog(
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
 
-                // File & folder list
-                LazyColumn(
+                // File & folder list with draggable vertical scrollbar
+                BoxWithConstraints(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
                         .background(MaterialTheme.colorScheme.surfaceContainerLowest),
                 ) {
-                    val parent = currentDir.parentFile
-                    if (parent != null && currentDir.absolutePath != storageRoot.absolutePath && parent.canRead()) {
-                        item(key = "__parent__") {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { currentDir = parent }
-                                    .padding(horizontal = 14.dp, vertical = 11.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                Icon(
-                                    imageVector = AppIcons.Folder,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(22.dp),
-                                )
-                                Text(
-                                    text = "..",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium,
-                                )
-                            }
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                    val density = LocalDensity.current
+                    val listHeightPx = with(density) { maxHeight.toPx() }
+                    val totalRowCount = (if (showParentRow) 1 else 0) + entries.size
+
+                    val showScrollbar by remember(totalRowCount) {
+                        derivedStateOf {
+                            val visible = listState.layoutInfo.visibleItemsInfo.size
+                            totalRowCount > visible && visible > 0
                         }
                     }
 
-                    if (entries.isEmpty()) {
-                        item(key = "__empty__") {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 36.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = if (textOnly) "No text files in this folder" else "Empty folder",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
+                    val scrollMetrics by remember(totalRowCount) {
+                        derivedStateOf {
+                            val info = listState.layoutInfo
+                            val visible = info.visibleItemsInfo
+                            if (visible.isEmpty() || totalRowCount <= visible.size) {
+                                0f to 1f
+                            } else {
+                                val avgItemPx = visible.sumOf { it.size }.toFloat() / visible.size
+                                val firstIndex = listState.firstVisibleItemIndex
+                                val firstOffset = listState.firstVisibleItemScrollOffset
+                                val totalPx = (totalRowCount * avgItemPx).coerceAtLeast(1f)
+                                val scrolledPx = (firstIndex * avgItemPx + firstOffset).coerceAtLeast(0f)
+                                val maxScrollPx = (totalPx - listHeightPx).coerceAtLeast(1f)
+                                val progress = (scrolledPx / maxScrollPx).coerceIn(0f, 1f)
+                                val thumbFraction = (listHeightPx / totalPx).coerceIn(0.10f, 0.85f)
+                                progress to thumbFraction
                             }
                         }
-                    } else {
-                        items(entries, key = { it.absolutePath }) { entry ->
-                            val modified = remember(entry.absolutePath, refreshTick) {
-                                runCatching { dateFmt.format(Date(entry.lastModified())) }.getOrDefault("")
-                            }
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        if (entry.isDirectory) {
-                                            currentDir = entry
-                                        } else {
-                                            nameInput = entry.name
+                    }
+
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        val parent = currentDir.parentFile
+                        if (showParentRow && parent != null) {
+                            item(key = "__parent__") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            currentDir = parent
+                                            scope.launch { listState.scrollToItem(0) }
                                         }
-                                    }
-                                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                Icon(
-                                    imageVector = if (entry.isDirectory) AppIcons.Folder else AppIcons.Description,
-                                    contentDescription = null,
-                                    tint = if (entry.isDirectory) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                    modifier = Modifier.size(22.dp),
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = entry.name,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
+                                        .padding(start = 20.dp, end = if (showScrollbar) 24.dp else 20.dp, top = 11.dp, bottom = 11.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = AppIcons.Folder,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(22.dp),
                                     )
-                                    if (modified.isNotEmpty()) {
-                                        Text(
-                                            text = modified,
-                                            fontSize = 11.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
-                                        )
-                                    }
+                                    Text(
+                                        text = "..",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                }
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                            }
+                        }
+
+                        if (entries.isEmpty()) {
+                            item(key = "__empty__") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 20.dp, vertical = 36.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = "Empty folder",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
                                 }
                             }
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.30f))
+                        } else {
+                            items(entries, key = { it.absolutePath }) { entry ->
+                                val modified = remember(entry.absolutePath, refreshTick) {
+                                    runCatching { dateFmt.format(Date(entry.lastModified())) }.getOrDefault("")
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            if (entry.isDirectory) {
+                                                currentDir = entry
+                                                scope.launch { listState.scrollToItem(0) }
+                                            } else {
+                                                nameInput = entry.name
+                                            }
+                                        }
+                                        .padding(start = 20.dp, end = if (showScrollbar) 24.dp else 20.dp, top = 10.dp, bottom = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = if (entry.isDirectory) AppIcons.Folder else AppIcons.Description,
+                                        contentDescription = null,
+                                        tint = if (entry.isDirectory) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = entry.name,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        if (modified.isNotEmpty()) {
+                                            Text(
+                                                text = modified,
+                                                fontSize = 11.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                                            )
+                                        }
+                                    }
+                                }
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.30f))
+                            }
+                        }
+                    }
+
+                    if (showScrollbar && listHeightPx > 0f) {
+                        val (progress, thumbFraction) = scrollMetrics
+                        val verticalPadPx = with(density) { 8.dp.toPx() }
+                        val trackHeightPx = (listHeightPx - verticalPadPx * 2f).coerceAtLeast(1f)
+                        val minThumbPx = with(density) { 32.dp.toPx() }
+                        val thumbHeightPx = (trackHeightPx * thumbFraction).coerceIn(minThumbPx, trackHeightPx)
+                        val maxThumbOffsetPx = (trackHeightPx - thumbHeightPx).coerceAtLeast(0f)
+                        val thumbOffsetPx = (progress * maxThumbOffsetPx).roundToInt()
+
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .fillMaxHeight()
+                                .width(20.dp)
+                                .padding(vertical = 8.dp, horizontal = 4.dp)
+                                .pointerInput(totalRowCount) {
+                                    detectVerticalDragGestures { change, _ ->
+                                        change.consume()
+                                        if (totalRowCount <= 1) return@detectVerticalDragGestures
+                                        val frac = (change.position.y / trackHeightPx).coerceIn(0f, 1f)
+                                        val targetIdx = (frac * (totalRowCount - 1)).roundToInt().coerceIn(0, totalRowCount - 1)
+                                        scope.launch { listState.scrollToItem(targetIdx) }
+                                    }
+                                },
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .offset { IntOffset(0, thumbOffsetPx) }
+                                    .width(4.dp)
+                                    .height(with(density) { thumbHeightPx.toDp() })
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)),
+                            )
                         }
                     }
                 }
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
 
-                // Bottom form: Name, Charset, LineBreak + action buttons
+                // Bottom form: Name, Charset, LineBreak + action buttons (scaled 20dp margins, 14dp/20dp gaps)
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 20.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -2162,10 +2281,10 @@ fun SaveAsBrowserDialog(
                             }
                         }
 
+                        Spacer(Modifier.height(12.dp))
+
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 4.dp),
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -2196,7 +2315,7 @@ fun SaveAsBrowserDialog(
                                     )
                                 }
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 TextButton(onClick = onDismiss) { Text("Cancel") }
                                 Button(
                                     enabled = validName,
@@ -2454,7 +2573,7 @@ fun HelpDialog(onDismiss: () -> Unit) {
         "Auto-backup (~)" to "When turned on and storage access is granted, every save keeps the previous saved version next to your file with another ~ at the end (e.g. notes.txt~ → notes.txt~~).",
         "Character codes" to "UTF-8 is standard for modern text. UTF-8 BOM adds a byte-order marker some Windows tools expect. UTF-16 LE/BE store 2-byte characters. Windows-1252 and ISO-8859-1 cover legacy Western text.",
         "Line breaks" to "LF (\\n) is standard on Android, Linux, and macOS. CRLF (\\r\\n) is used on Windows. CR (\\r) is for legacy Classic Mac files.",
-        "Clipboard" to "Starts off. Turning it on automatically saves text copied or cut in textEd (up to 25 recent items, 64 KB max each; longer items are marked trunc.), replacing the oldest unpinned copy when full. Only pinned items stay saved after closing textEd.",
+        "Clipboard" to "Turning it on saves text you copy, cut, or paste in textEd. It keeps up to 25 unpinned items at a time, replacing the oldest one when full. Each item is capped at 64 KB, and longer entries are marked trunc. Up to 20 pinned items stay saved after closing the app. Tap any item to paste it at the cursor.",
         "Selection" to "Tap once to place the cursor. Double-tap a word (or tap Select on the toolbar) to open draggable start/end handles across multiple lines. Tap inside the highlight for Copy, Cut, Paste, All, or Cancel; tap outside to dismiss.",
         "Large files" to "Files 5 MB and larger pause word wrap and highlighting automatically to stay responsive. Dismiss the banner or enable word wrap in Preferences → Viewport to override. Files over 200 MB ask before opening so you can pick Read only.",
     )
@@ -2502,19 +2621,50 @@ fun InfoDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("textEd") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = "v${BuildConfig.VERSION_NAME} • weaked",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    text = "Lightweight, fast, private, offline-only text editor for Android. No internet permission, no ads, and no tracking.",
-                    style = MaterialTheme.typography.bodySmall,
-                )
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(10.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Image(
+                        painter = painterResource(id = R.mipmap.ic_launcher_foreground),
+                        contentDescription = null,
+                        contentScale = ContentScale.Fit,
+                        colorFilter = ColorFilter.tint(MaterialTheme.colorScheme.onSurface),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                scaleX = 1.45f
+                                scaleY = 1.45f
+                            },
+                    )
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                    Text(
+                        text = "textEd",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "${BuildConfig.VERSION_NAME} • weaked",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
+        },
+        text = {
+            Text(
+                text = "textEd is a lightweight, fast, private, offline-only text editor built for Android—made to handle everything from quick notes to massive logs and data files effortlessly, with zero ads, accounts, or bloat.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         },
         dismissButton = {
             TextButton(onClick = onOpenHelp) { Text("Help") }

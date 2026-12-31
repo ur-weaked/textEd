@@ -12,8 +12,8 @@ android {
         applicationId = "wkd.texted.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 26123105
-        versionName = "26.12.31e"
+        versionCode = 26123106
+        versionName = "26.12.31f"
 
         vectorDrawables {
             useSupportLibrary = true
