@@ -12,11 +12,32 @@ android {
         applicationId = "wkd.texted.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 26123107
-        versionName = "26.12.31g"
+        versionCode = 27010101
+        versionName = "27.01.01"
 
         vectorDrawables {
             useSupportLibrary = true
+        }
+    }
+
+    val ksPath = System.getenv("KEYSTORE_PATH")
+    val ksPass = System.getenv("KEYSTORE_PASSWORD")
+    val ksAlias = System.getenv("KEY_ALIAS")
+    val kPass = System.getenv("KEY_PASSWORD")
+    val hasReleaseSigning = !ksPath.isNullOrBlank() &&
+        !ksPass.isNullOrBlank() &&
+        !ksAlias.isNullOrBlank() &&
+        !kPass.isNullOrBlank() &&
+        file(ksPath).exists()
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(checkNotNull(ksPath))
+                storePassword = ksPass
+                keyAlias = ksAlias
+                keyPassword = kPass
+            }
         }
     }
 
@@ -24,6 +45,9 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

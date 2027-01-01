@@ -55,6 +55,16 @@ class TextDocumentEngineTest {
             EncodingOption.UTF_8,
             TextDocumentEngine.detectEncoding("hello".toByteArray(Charsets.UTF_8)),
         )
+        // A valid 4-byte emoji split across a truncated sample boundary must stay UTF-8.
+        val truncatedEmoji = byteArrayOf(0x61, 0xF0.toByte(), 0x9F.toByte())
+        assertEquals(
+            EncodingOption.UTF_8,
+            TextDocumentEngine.detectEncoding(truncatedEmoji, sampleTruncated = true),
+        )
+        assertEquals(
+            EncodingOption.WINDOWS_1252,
+            TextDocumentEngine.detectEncoding(truncatedEmoji, sampleTruncated = false),
+        )
     }
 
     @Test

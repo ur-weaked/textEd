@@ -1459,7 +1459,10 @@ fun PropertiesDialog(
         onDismissRequest = onDismiss,
         title = { Text("File properties") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 rows.forEach { (label, value) ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1467,13 +1470,13 @@ fun PropertiesDialog(
                     ) {
                         Text(
                             label,
-                            style = MaterialTheme.typography.bodySmall,
+                            style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Spacer(Modifier.width(12.dp))
                         Text(
                             value,
-                            style = MaterialTheme.typography.bodySmall,
+                            style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -1868,7 +1871,10 @@ fun SaveAsBrowserDialog(
         }
     }
 
-    var currentDir by remember { mutableStateOf(startDir) }
+    var currentPath by rememberSaveable(initialFolder) { mutableStateOf(startDir.absolutePath) }
+    val currentDir = remember(currentPath) {
+        File(currentPath).takeIf { it.exists() && it.isDirectory } ?: storageRoot
+    }
     var refreshTick by remember { mutableIntStateOf(0) }
     var nameInput by remember(initialName) { mutableStateOf(initialName) }
     var selectedEncoding by remember(initialEncoding) { mutableStateOf(initialEncoding) }
@@ -1964,7 +1970,7 @@ fun SaveAsBrowserDialog(
                                     onClick = {
                                         pathMenuOpen = false
                                         if (!dir.exists()) runCatching { dir.mkdirs() }
-                                        currentDir = dir
+                                        currentPath = dir.absolutePath
                                         scope.launch { listState.scrollToItem(0) }
                                     },
                                 )
@@ -2033,7 +2039,7 @@ fun SaveAsBrowserDialog(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clickable {
-                                            currentDir = parent
+                                            currentPath = parent.absolutePath
                                             scope.launch { listState.scrollToItem(0) }
                                         }
                                         .padding(start = 20.dp, end = if (showScrollbar) 24.dp else 20.dp, top = 11.dp, bottom = 11.dp),
@@ -2081,7 +2087,7 @@ fun SaveAsBrowserDialog(
                                         .fillMaxWidth()
                                         .clickable {
                                             if (entry.isDirectory) {
-                                                currentDir = entry
+                                                currentPath = entry.absolutePath
                                                 scope.launch { listState.scrollToItem(0) }
                                             } else {
                                                 nameInput = entry.name
@@ -2368,7 +2374,7 @@ fun SaveAsBrowserDialog(
                     onClick = {
                         val created = File(currentDir, cleanDir)
                         if (runCatching { created.mkdirs() }.getOrDefault(false) || created.isDirectory) {
-                            currentDir = created
+                            currentPath = created.absolutePath
                             refreshTick++
                         }
                         showNewFolder = false

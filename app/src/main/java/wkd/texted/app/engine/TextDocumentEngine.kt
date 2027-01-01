@@ -117,7 +117,7 @@ object TextDocumentEngine {
         }
     }
 
-    fun detectEncoding(bytes: ByteArray): EncodingOption {
+    fun detectEncoding(bytes: ByteArray, sampleTruncated: Boolean = false): EncodingOption {
         if (bytes.size >= 3 &&
             bytes[0] == 0xEF.toByte() &&
             bytes[1] == 0xBB.toByte() &&
@@ -133,10 +133,10 @@ object TextDocumentEngine {
                 return EncodingOption.UTF_16_BE
             }
         }
-        return if (isValidUtf8(bytes)) EncodingOption.UTF_8 else EncodingOption.WINDOWS_1252
+        return if (isValidUtf8(bytes, sampleTruncated)) EncodingOption.UTF_8 else EncodingOption.WINDOWS_1252
     }
 
-    private fun isValidUtf8(bytes: ByteArray): Boolean {
+    private fun isValidUtf8(bytes: ByteArray, sampleTruncated: Boolean = false): Boolean {
         val limit = bytes.size.coerceAtMost(512 * 1024)
         var i = 0
         while (i < limit) {
@@ -148,8 +148,9 @@ object TextDocumentEngine {
                 b in 0xF0..0xF4 -> 3
                 else -> return false
             }
-            if (i + remaining >= bytes.size) return false
-            if (i + remaining >= limit) break // truncated only by sample cap
+            if (i + remaining >= limit) {
+                return if (sampleTruncated || limit < bytes.size) true else false
+            }
             for (j in 1..remaining) {
                 val next = bytes[i + j].toInt() and 0xFF
                 if ((next and 0xC0) != 0x80) return false

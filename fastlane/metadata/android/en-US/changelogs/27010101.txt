@@ -1,0 +1,5 @@
+- Seasonal greetings replace the empty editor prompt (Holidays, New Year, Leap Day, Day 0x100)
+- Tapping anywhere in the blank viewport now opens the keyboard on first tap
+- Fixed Enter turning into a checkmark when word wrap is off, with a newline fallback
+- Long-press the toolbar Tab button for a floating Tab / 2sp / 4sp picker
+- Slimmer muted status bar, fixed 12sp line numbers, larger scrollable File properties, and last-pass fixes

@@ -7,6 +7,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import wkd.texted.app.data.PreferencesStore
 import wkd.texted.app.ui.EditorScreen
@@ -22,7 +23,7 @@ class MainActivity : ComponentActivity() {
 
         val store = PreferencesStore(applicationContext)
         setContent {
-            var prefs by mutableStateOf(store.load())
+            var prefs by remember { mutableStateOf(store.load()) }
             TextEdTheme(
                 themeMode = prefs.themeMode,
                 pureBlack = prefs.pureBlack,

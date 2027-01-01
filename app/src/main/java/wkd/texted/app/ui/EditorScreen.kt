@@ -20,8 +20,10 @@ import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -52,6 +54,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material3.DrawerValue
@@ -91,6 +95,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -101,6 +106,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -111,6 +117,7 @@ import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
@@ -119,6 +126,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -139,6 +147,7 @@ import kotlinx.coroutines.withContext
 import wkd.texted.app.data.EditorPreferences
 import wkd.texted.app.data.PreferencesStore
 import wkd.texted.app.data.RecentFileEntry
+import wkd.texted.app.data.TabMode
 import wkd.texted.app.data.ToolbarActionId
 import wkd.texted.app.data.ToolbarMode
 import wkd.texted.app.data.ViewportFont
@@ -155,7 +164,24 @@ import wkd.texted.app.engine.TextDocumentEngine
 import java.io.File
 import java.io.FilterInputStream
 import java.io.InputStream
+import java.util.Calendar
 import kotlin.math.roundToInt
+
+private fun resolveEmptyPlaceholder(calendar: Calendar = Calendar.getInstance()): String {
+    val year = calendar.get(Calendar.YEAR)
+    val month = calendar.get(Calendar.MONTH)
+    val day = calendar.get(Calendar.DAY_OF_MONTH)
+    val hour = calendar.get(Calendar.HOUR_OF_DAY)
+    val dayOfYear = calendar.get(Calendar.DAY_OF_YEAR)
+    return when {
+        month == Calendar.DECEMBER && day == 31 && hour >= 23 -> "Fresh page for ${year + 1}!"
+        month == Calendar.JANUARY && day in 1..4 -> "Fresh page for $year!"
+        month == Calendar.DECEMBER && day in 20..31 -> "Happy Holidays!"
+        month == Calendar.FEBRUARY && day == 29 -> "Enjoy the extra day!"
+        dayOfYear == 256 -> "Hey! It's day 0x100!"
+        else -> "Tap to start typing…"
+    }
+}
 
 private enum class MenuView {
     ROOT,
@@ -455,6 +481,8 @@ fun EditorScreen(
     var activeLineField by remember { mutableStateOf(TextFieldValue("")) }
     var activeLineEditToken by remember { mutableIntStateOf(0) }
     var focusTrigger by remember { mutableIntStateOf(0) }
+    var placeholderRefreshTick by remember { mutableIntStateOf(0) }
+    val emptyPlaceholder = remember(placeholderRefreshTick) { resolveEmptyPlaceholder() }
     var selectAllActive by remember { mutableStateOf(false) }
     var selectMode by remember { mutableStateOf(false) }
     var rangeAnchorStart by remember { mutableStateOf<SelectionPos?>(null) }
@@ -639,6 +667,7 @@ fun EditorScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasStoragePermission = hasFullStorageAccess(context)
+                placeholderRefreshTick++
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -653,7 +682,9 @@ fun EditorScreen(
 
     LaunchedEffect(focusTrigger) {
         if (focusTrigger > 0 && !readOnly) {
+            withFrameNanos { }
             runCatching { activeFocusRequester.requestFocus() }
+            withFrameNanos { }
             keyboardController?.show()
         }
     }
@@ -817,7 +848,7 @@ fun EditorScreen(
             refreshLineMetadata(nextCont, recomputeMaxLen = false)
             val insertedMax = computeMaxSegmentLength(inserted)
             if (insertedMax > maxSegmentLen) maxSegmentLen = insertedMax
-            byteSize = (byteSize + (nextField.text.length - oldLine.length)).coerceAtLeast(0L)
+            byteSize = (byteSize + (LineBuffer.countUtf8Bytes(inserted, insertedCont) - LineBuffer.utf8ByteLength(oldLine))).coerceAtLeast(0L)
             pushPatch(
                 LineEditPatch(
                     startLine = oldIdx,
@@ -854,7 +885,7 @@ fun EditorScreen(
         // Fast path: single segment edit within MAX_SEGMENT_CHARS (zero array reallocations).
         docLines[oldIdx] = nextField.text
         if (nextField.text.length > maxSegmentLen) maxSegmentLen = nextField.text.length
-        byteSize = (byteSize + (nextField.text.length - oldLine.length)).coerceAtLeast(0L)
+        byteSize = (byteSize + (LineBuffer.utf8ByteLength(nextField.text) - LineBuffer.utf8ByteLength(oldLine))).coerceAtLeast(0L)
         pushPatch(
             LineEditPatch(
                 startLine = oldIdx,
@@ -898,8 +929,8 @@ fun EditorScreen(
         val targetLine = (sLine + prefixLines.lastIndex).coerceIn(0, sLine + inserted.lastIndex)
         val targetCol = prefixLines.last().length
 
-        val oldCharLen = LineBuffer.countChars(oldLines, oldCont)
-        val newCharLen = LineBuffer.countChars(inserted, insertedCont)
+        val oldBytes = LineBuffer.countUtf8Bytes(oldLines, oldCont)
+        val newBytes = LineBuffer.countUtf8Bytes(inserted, insertedCont)
         val nextCont = LineBuffer.applySegmentPatch(
             lines = docLines,
             continuations = docContinuations,
@@ -909,7 +940,7 @@ fun EditorScreen(
             insertContinuations = insertedCont,
         )
         refreshLineMetadata(nextCont, recomputeMaxLen = false)
-        byteSize = (byteSize + (newCharLen - oldCharLen)).coerceAtLeast(0L)
+        byteSize = (byteSize + (newBytes - oldBytes)).coerceAtLeast(0L)
         pushPatch(
             LineEditPatch(
                 startLine = sLine,
@@ -1542,6 +1573,7 @@ fun EditorScreen(
                     newCol = inserted.last().length,
                 )
             )
+            selectAllActive = false
             docVersion++
             activateLine(inserted.lastIndex, inserted.last().length, requestFocus = true)
             return
@@ -2253,7 +2285,7 @@ fun EditorScreen(
                     fontSize = preferences.fontSizeSp.sp,
                     lineHeight = (preferences.fontSizeSp * preferences.lineHeight).sp,
                 )
-                val gutterFontSizeSp = (preferences.fontSizeSp - 2).coerceAtLeast(10)
+                val gutterFontSizeSp = 12
                 val gutterDigits = logicalLineCount.toString().length.coerceAtLeast(2)
                 val gutterWidthDp = (gutterDigits * gutterFontSizeSp * 0.65f + 10f).dp
                 val gutterTotalDp = if (preferences.showLineNumbers) gutterWidthDp + 1.dp else 0.dp
@@ -2293,8 +2325,9 @@ fun EditorScreen(
                         val handleTouchPx = with(density) { handleTouchDp.toPx() }
                         val edgeZonePx = with(density) { 48.dp.toPx() }
                         val estimatedTextWidthDp = (
-                            maxSegmentLen.coerceAtMost(LineBuffer.MAX_SEGMENT_CHARS) *
-                                preferences.fontSizeSp * 0.65f + 48f
+                            maxOf(maxSegmentLen, activeLineField.text.length)
+                                .coerceAtMost(LineBuffer.MAX_SEGMENT_CHARS) *
+                                preferences.fontSizeSp * 0.72f + 64f
                             ).dp
                         val contentWidthDp = maxOf(minViewportWidth, gutterTotalDp + estimatedTextWidthDp)
 
@@ -2490,6 +2523,21 @@ fun EditorScreen(
 
                                         if (isActive && !readOnly && !selectMode) {
                                             val boundToken = activeLineEditToken
+                                            val insertNewlineAtCursor: () -> Unit = {
+                                                val sel = activeLineField.selection
+                                                val curText = activeLineField.text
+                                                val s = sel.min.coerceIn(0, curText.length)
+                                                val e = sel.max.coerceIn(s, curText.length)
+                                                val nextText = curText.replaceRange(s, e, "\n")
+                                                applyLineEdit(
+                                                    nextField = TextFieldValue(
+                                                        text = nextText,
+                                                        selection = TextRange(s + 1),
+                                                    ),
+                                                    sourceIdx = idx,
+                                                    sourceToken = boundToken,
+                                                )
+                                            }
                                             BasicTextField(
                                                 value = activeLineField,
                                                 onValueChange = { next ->
@@ -2501,7 +2549,11 @@ fun EditorScreen(
                                                 },
                                                 textStyle = textStyle,
                                                 cursorBrush = SolidColor(selectionAccent),
-                                                singleLine = !effectiveWrap,
+                                                singleLine = false,
+                                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
+                                                keyboardActions = KeyboardActions(
+                                                    onDone = { insertNewlineAtCursor() },
+                                                ),
                                                 onTextLayout = {
                                                     activeTextLayout = it
                                                     visibleLayouts[idx] = it
@@ -2562,19 +2614,7 @@ fun EditorScreen(
                                                             mergeCurrentLineUp()
                                                             true
                                                         } else if (ev.key == Key.Enter && !effectiveWrap) {
-                                                            val sel = activeLineField.selection
-                                                            val curText = activeLineField.text
-                                                            val s = sel.min.coerceIn(0, curText.length)
-                                                            val e = sel.max.coerceIn(s, curText.length)
-                                                            val nextText = curText.replaceRange(s, e, "\n")
-                                                            applyLineEdit(
-                                                                nextField = TextFieldValue(
-                                                                    text = nextText,
-                                                                    selection = TextRange(s + 1),
-                                                                ),
-                                                                sourceIdx = idx,
-                                                                sourceToken = boundToken,
-                                                            )
+                                                            insertNewlineAtCursor()
                                                             true
                                                         } else {
                                                             false
@@ -2584,7 +2624,7 @@ fun EditorScreen(
                                                     Box {
                                                         if (currentLineCount == 1 && activeLineField.text.isEmpty()) {
                                                             Text(
-                                                                text = "Tap to start typing…",
+                                                                text = emptyPlaceholder,
                                                                 style = textStyle.copy(color = viewportFg.copy(alpha = 0.38f)),
                                                             )
                                                         }
@@ -2671,7 +2711,7 @@ fun EditorScreen(
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .height((minViewportHeight * 0.55f).coerceAtLeast(160.dp))
+                                            .height(minViewportHeight.coerceAtLeast(160.dp))
                                             .clickable(
                                                 interactionSource = emptyTapInteraction,
                                                 indication = null,
@@ -2994,11 +3034,14 @@ fun EditorScreen(
                                     enabled = preferences.enabledToolbarActions,
                                     canUndo = undoStack.isNotEmpty(),
                                     canRedo = redoStack.isNotEmpty(),
-                                    tabLabel = preferences.tabMode.shortLabel,
+                                    tabMode = preferences.tabMode,
                                     selectMode = selectMode,
                                     wordWrap = effectiveWrap,
                                     readOnly = readOnly,
                                     floating = true,
+                                    onSelectTabMode = { mode ->
+                                        onUpdatePreferences(preferences.copy(tabMode = mode))
+                                    },
                                     onAction = handleToolbarAction,
                                 )
                             }
@@ -3006,43 +3049,43 @@ fun EditorScreen(
                     }
                 }
 
-                // Slim clickable Status Bar (reverted to 11sp / 4dp vertical with 20dp side padding for rounded corners)
+                // Compact muted Status Bar (11sp / 13sp lineHeight / 2dp vertical padding)
+                val statusMuted = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                val statusTextStyle = TextStyle(
+                    fontSize = 11.sp,
+                    lineHeight = 13.sp,
+                    color = statusMuted,
+                )
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                        .padding(horizontal = 20.dp, vertical = 4.dp),
+                        .padding(horizontal = 20.dp, vertical = 2.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
                             text = "Ln $cursorLogicalLine, Col $cursorCol",
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = statusTextStyle,
                             modifier = Modifier.clickable { showGoToLine = true },
                         )
-                        Text("·", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("·", style = statusTextStyle)
                         Text(
                             text = if (selectAllActive) "All selected" else TextDocumentEngine.formatBytes(byteSize),
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = statusTextStyle,
                         )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
                             text = encoding.label,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = statusTextStyle,
                             modifier = Modifier.clickable { showEncoding = true },
                         )
-                        Text("·", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("·", style = statusTextStyle)
                         Text(
                             text = lineBreak.label,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = statusTextStyle,
                             modifier = Modifier.clickable { showLineBreak = true },
                         )
                     }
@@ -3054,10 +3097,13 @@ fun EditorScreen(
                         enabled = preferences.enabledToolbarActions,
                         canUndo = undoStack.isNotEmpty(),
                         canRedo = redoStack.isNotEmpty(),
-                        tabLabel = preferences.tabMode.shortLabel,
+                        tabMode = preferences.tabMode,
                         selectMode = selectMode,
                         wordWrap = effectiveWrap,
                         readOnly = readOnly,
+                        onSelectTabMode = { mode ->
+                            onUpdatePreferences(preferences.copy(tabMode = mode))
+                        },
                         onAction = handleToolbarAction,
                     )
                 }
@@ -3476,20 +3522,26 @@ private fun FindReplaceBar(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DynamicEditorToolbar(
     order: List<ToolbarActionId>,
     enabled: Set<ToolbarActionId>,
     canUndo: Boolean,
     canRedo: Boolean,
-    tabLabel: String,
+    tabMode: TabMode,
     selectMode: Boolean,
     wordWrap: Boolean,
     readOnly: Boolean,
     floating: Boolean = false,
+    onSelectTabMode: (TabMode) -> Unit,
     onAction: (ToolbarActionId) -> Unit,
 ) {
     val visible = order.filter { it in enabled }
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    var tabMenuOpen by remember { mutableStateOf(false) }
+
     Row(
         modifier = Modifier
             .then(
@@ -3514,12 +3566,76 @@ private fun DynamicEditorToolbar(
                 (action == ToolbarActionId.SELECT && selectMode)
 
             if (action == ToolbarActionId.TAB) {
-                TextButton(
-                    onClick = { onAction(action) },
-                    enabled = isEnabled,
-                    modifier = Modifier.height(48.dp),
-                ) {
-                    Text(tabLabel, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Box(contentAlignment = Alignment.Center) {
+                    Box(
+                        modifier = Modifier
+                            .height(48.dp)
+                            .clip(CircleShape)
+                            .combinedClickable(
+                                enabled = isEnabled,
+                                onClick = { onAction(action) },
+                                onLongClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    tabMenuOpen = true
+                                },
+                            )
+                            .padding(horizontal = 12.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = tabMode.shortLabel,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isEnabled) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.32f)
+                            },
+                        )
+                    }
+
+                    if (tabMenuOpen) {
+                        val popupOffsetY = -with(density) { 54.dp.roundToPx() }
+                        Popup(
+                            alignment = Alignment.BottomCenter,
+                            offset = IntOffset(0, popupOffsetY),
+                            onDismissRequest = { tabMenuOpen = false },
+                            properties = PopupProperties(focusable = true),
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                shadowElevation = 6.dp,
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    TabMode.entries.forEach { mode ->
+                                        val isCurrent = mode == tabMode
+                                        TextButton(
+                                            onClick = {
+                                                onSelectTabMode(mode)
+                                                tabMenuOpen = false
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                        ) {
+                                            Text(
+                                                text = mode.shortLabel,
+                                                fontSize = 13.sp,
+                                                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+                                                color = if (isCurrent) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             } else {
                 IconButton(

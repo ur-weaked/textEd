@@ -98,7 +98,12 @@ data class EditorPreferences(
 class PreferencesStore(context: Context) {
     private val prefs = context.getSharedPreferences("texted_prefs", Context.MODE_PRIVATE)
     private val pinnedClipboardFile = File(context.filesDir, "pinned_clipboard.json")
-    private val ioExecutor = Executors.newSingleThreadExecutor()
+
+    companion object {
+        private val ioExecutor = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "texted-prefs-io").apply { isDaemon = true }
+        }
+    }
 
     fun load(): EditorPreferences {
         val defaultOrder = ToolbarActionId.entries

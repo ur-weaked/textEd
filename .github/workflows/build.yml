@@ -1,4 +1,4 @@
-name: Build & Test Android
+name: Build & Release Android
 
 on:
   push:
@@ -6,6 +6,9 @@ on:
     tags: [ "v*" ]
   pull_request:
     branches: [ main ]
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -29,20 +32,52 @@ jobs:
       - name: Run unit tests
         run: gradle testDebugUnitTest --stacktrace
 
-      - name: Build debug APK
-        run: gradle assembleDebug --stacktrace
+      - name: Check signing secrets
+        id: signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$RUNNER_TEMP/texted-release.jks"
+            echo "has_signing=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_signing=false" >> "$GITHUB_OUTPUT"
+          fi
 
-      - name: Build unsigned release APK
+      - name: Build signed release APK
+        if: steps.signing.outputs.has_signing == 'true'
+        env:
+          KEYSTORE_PATH: ${{ runner.temp }}/texted-release.jks
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          gradle assembleRelease --stacktrace
+          VERSION_NAME=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts)
+          mkdir -p "$RUNNER_TEMP/release-apk"
+          cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/release-apk/textEd-v${VERSION_NAME}.apk"
+
+      - name: Verify release build compiles (no secrets / PR)
+        if: steps.signing.outputs.has_signing != 'true'
         run: gradle assembleRelease --stacktrace
 
-      - name: Upload debug APK
+      - name: Upload signed release APK artifact
+        if: steps.signing.outputs.has_signing == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: textEd-debug
-          path: app/build/outputs/apk/debug/*.apk
+          name: textEd-signed-release
+          path: ${{ runner.temp }}/release-apk/*.apk
 
-      - name: Upload unsigned release APK
-        uses: actions/upload-artifact@v4
+      - name: Publish GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/v') && steps.signing.outputs.has_signing == 'true'
+        uses: softprops/action-gh-release@v2
         with:
-          name: textEd-release-unsigned
-          path: app/build/outputs/apk/release/*-unsigned.apk
+          files: ${{ runner.temp }}/release-apk/*.apk
+          generate_release_notes: true
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/texted-release.jks"

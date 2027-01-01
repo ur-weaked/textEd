@@ -2,6 +2,14 @@
 
 Quick, easy-to-read updates for **textEd**.
 
+## 27.01.01
+- Added seasonal and rare-date greetings (Holidays, New Year from Dec 31 11 PM, Leap Day, Day 0x100) replacing the empty editor placeholder
+- Fixed tapping the blank viewport not opening the keyboard on first tap by filling the empty area and settling focus before showing the IME
+- Kept Enter as a newline key even when word wrap is off, with a Done-action fallback to insert a line break
+- Added a floating pill menu on long-pressing the toolbar Tab button to switch between Tab, 2sp, and 4sp
+- Slimmed and muted the bottom status bar (11sp / 13sp line height), fixed line numbers at 12sp, and enlarged File properties text with scrolling
+- Fixed Select All highlight staying active after pasting/replacing, exact UTF-8 live byte counts, truncated UTF-8 header detection, Save As folder persistence on rotation, and shared preferences I/O thread across rotation
+
 ## 26.12.31g
 - Fixed Enter duplicating lines from stale keyboard updates across line switches, kept focus on the new line, and added Enter handling when word wrap is off
 - Pasting over a multi-line selection is now one undo step with exact UTF-8 byte tracking
