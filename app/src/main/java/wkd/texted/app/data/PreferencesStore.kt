@@ -74,6 +74,7 @@ data class EditorPreferences(
     val fontSizeSp: Int = 15,
     val lineHeight: Float = 1.55f,
     val showLineNumbers: Boolean = true,
+    val rowUnderline: Boolean = true,
     val wordWrap: Boolean = true,
     val syntaxColoring: Boolean = true,
     val tabMode: TabMode = TabMode.SPACES_2,
@@ -140,6 +141,7 @@ class PreferencesStore(context: Context) {
             fontSizeSp = prefs.getInt("font_size_sp", 15).coerceIn(10, 24),
             lineHeight = prefs.getFloat("line_height", 1.55f).coerceIn(1.2f, 2.0f),
             showLineNumbers = prefs.getBoolean("show_line_numbers", true),
+            rowUnderline = prefs.getBoolean("row_underline", true),
             wordWrap = prefs.getBoolean("word_wrap", true),
             syntaxColoring = prefs.getBoolean("syntax_coloring", true),
             tabMode = enumOrDefault(prefs.getString("tab_mode", null), TabMode.SPACES_2),
@@ -166,6 +168,7 @@ class PreferencesStore(context: Context) {
             .putInt("font_size_sp", value.fontSizeSp)
             .putFloat("line_height", value.lineHeight)
             .putBoolean("show_line_numbers", value.showLineNumbers)
+            .putBoolean("row_underline", value.rowUnderline)
             .putBoolean("word_wrap", value.wordWrap)
             .putBoolean("syntax_coloring", value.syntaxColoring)
             .putString("tab_mode", value.tabMode.name)

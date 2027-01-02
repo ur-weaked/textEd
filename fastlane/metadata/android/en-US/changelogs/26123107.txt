@@ -1,6 +1,6 @@
-• Fixed Enter duplicating lines and kept focus on the new line (including with word wrap off)
-• Pasting over a selection is now a single undo step with exact UTF-8 byte size
-• Pinned clipboard items now save to their own file in the background
-• Info pop-up text is now justified with a first-line indent
-• Disabled Syntax highlighting toggle in Viewport settings
-• Fixed Preferences sheet bottom spacing, Long file counts, and folder picker rotation
+- Fixed Enter duplicating lines and kept focus on the new line
+- Pasting over a selection now counts as a single undo step
+- Improved background saving for pinned clipboard items
+- Polished the Info pop-up layout and Preferences spacing
+- Turned off the Syntax highlighting toggle for now
+- Bug fixes for very large file counts and screen rotation

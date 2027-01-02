@@ -1,4 +1,4 @@
-- Select All tap now opens Copy/Cut/Paste/Cancel popup; double-tap, Cancel, Back, or blank area dismisses it
-- System "Select all" and Ctrl+A now select the entire document instead of just the active line
-- Added 8 MB undo history cap and exact UTF-8 byte counts on undo, redo, and Replace All
-- Removed unused LineBuffer.replaceAll helper and unused color resource
+- Tapping highlighted text during Select All now opens the action menu; double-tap or Cancel dismisses it
+- System Select all and Ctrl+A now select the entire document
+- Improved undo memory usage and live file size accuracy
+- General cleanup and optimizations

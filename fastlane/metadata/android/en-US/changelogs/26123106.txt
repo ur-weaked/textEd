@@ -1,6 +1,6 @@
-• Skip ~ backup on unchanged saves and show a short notice
-• Slightly trimmer selection handles (15% smaller)
-• Save As browser: 20 dp margins, draggable scrollbar, removed filter icon
-• Preferences sheet: M3 Expressive segmented cards, standalone Default save folder, 75% height cap with scroll
-• Clipboard: Don't show again checkbox, 20-pinned limit (disables silently when full), updated help
-• Info pop-up: monochrome icon, compact header, README summary
+- Skip backup creation when saving an unchanged file
+- Slightly trimmer selection handles
+- Polished the Save As browser with cleaner spacing and a draggable scrollbar
+- Refreshed the Preferences sheet layout and scrolling
+- Improved the Clipboard prompt and added a quiet limit on pinned items
+- Reworked the Info pop-up and Clipboard help text

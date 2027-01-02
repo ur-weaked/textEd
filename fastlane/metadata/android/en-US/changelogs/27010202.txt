@@ -1,0 +1,2 @@
+- Replaced the active line highlight with a toggleable Row underline option in Preferences → Viewport (on by default)
+- Draws a clean edge-to-edge underline across the line number and active row to avoid double highlighting during selection

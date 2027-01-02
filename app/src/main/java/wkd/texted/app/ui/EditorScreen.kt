@@ -101,14 +101,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -2344,7 +2346,11 @@ fun EditorScreen(
                 val gutterDigits = logicalLineCount.toString().length.coerceAtLeast(2)
                 val gutterWidthDp = (gutterDigits * gutterFontSizeSp * 0.65f + 10f).dp
                 val gutterTotalDp = if (preferences.showLineNumbers) gutterWidthDp + 1.dp else 0.dp
-                val activeRowBg = selectionAccent.copy(alpha = 0.08f)
+                val rowUnderlineColor = if (viewportBg.luminance() < 0.5f) {
+                    Color(0xFFEF5350)
+                } else {
+                    Color(0xFFD32F2F)
+                }
                 val selectAllBg = selectionAccent.copy(alpha = 0.24f)
                 val rangeBg = selectionAccent.copy(alpha = 0.26f)
                 val showScrollSeparator = !effectiveWrap && hScroll.value > 0
@@ -2488,14 +2494,39 @@ fun EditorScreen(
                                         logicalLineNumbers.getOrElse(idx) { idx + 1 }
                                     }
                                     val isActive = idx == activeLineIndex
-                                    val isActiveTint = isActive && !selectMode && !selectAllActive
-                                    val rowBg = if (isActiveTint) activeRowBg else viewportBg
+                                    val showRowUnderline = preferences.rowUnderline && isActive && !selectMode && !selectAllActive
+                                    val rowBg = viewportBg
                                     var textLayout by remember(idx) { mutableStateOf<TextLayoutResult?>(null) }
 
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .background(rowBg)
+                                            .drawWithContent {
+                                                drawContent()
+                                                if (showRowUnderline) {
+                                                    val strokePx = 1.dp.toPx()
+                                                    val layout = visibleLayouts[idx] ?: textLayout
+                                                    val lineBottom = if (layout != null && layout.lineCount > 0) {
+                                                        val offset = if (!readOnly && activeLineIndex == idx) {
+                                                            activeLineField.selection.end.coerceIn(0, layout.layoutInput.text.length)
+                                                        } else {
+                                                            0
+                                                        }
+                                                        val visualRow = layout.getLineForOffset(offset)
+                                                        layout.getLineBottom(visualRow)
+                                                    } else {
+                                                        size.height
+                                                    }
+                                                    val y = (lineBottom - strokePx / 2f).coerceIn(strokePx / 2f, (size.height - strokePx / 2f).coerceAtLeast(strokePx / 2f))
+                                                    drawLine(
+                                                        color = rowUnderlineColor,
+                                                        start = Offset(0f, y),
+                                                        end = Offset(size.width, y),
+                                                        strokeWidth = strokePx,
+                                                    )
+                                                }
+                                            }
                                             .clickable(
                                                 interactionSource = remember { MutableInteractionSource() },
                                                 indication = null,
@@ -2515,7 +2546,7 @@ fun EditorScreen(
                                         verticalAlignment = Alignment.Top,
                                     ) {
                                         if (preferences.showLineNumbers) {
-                                            val opaqueGutterBg = if (isActiveTint) activeRowBg.compositeOver(viewportBg) else viewportBg
+                                            val opaqueGutterBg = viewportBg
                                             Row(
                                                 modifier = if (effectiveWrap) {
                                                     Modifier.background(opaqueGutterBg)

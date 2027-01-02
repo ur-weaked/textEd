@@ -1026,7 +1026,7 @@ private fun ViewportPreferencesContent(
     val toggleCardColor = prefsCardColor()
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Surface(
-            shape = prefsItemShape(0, 3),
+            shape = prefsItemShape(0, 4),
             color = toggleCardColor,
             modifier = Modifier.fillMaxWidth(),
         ) {
@@ -1054,7 +1054,7 @@ private fun ViewportPreferencesContent(
             }
         }
         Surface(
-            shape = prefsItemShape(1, 3),
+            shape = prefsItemShape(1, 4),
             color = toggleCardColor,
             modifier = Modifier.fillMaxWidth(),
         ) {
@@ -1083,7 +1083,27 @@ private fun ViewportPreferencesContent(
             }
         }
         Surface(
-            shape = prefsItemShape(2, 3),
+            shape = prefsItemShape(2, 4),
+            color = toggleCardColor,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onUpdate(preferences.copy(rowUnderline = !preferences.rowUnderline)) }
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Row underline", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                Switch(
+                    checked = preferences.rowUnderline,
+                    onCheckedChange = { onUpdate(preferences.copy(rowUnderline = it)) },
+                )
+            }
+        }
+        Surface(
+            shape = prefsItemShape(3, 4),
             color = toggleCardColor,
             modifier = Modifier.fillMaxWidth(),
         ) {

@@ -58,7 +58,14 @@ Builds:
     gradle:
       - yes
 
+  - versionName: 27.01.02a
+    versionCode: 27010202
+    commit: v27.01.02a
+    subdir: app
+    gradle:
+      - yes
+
 AutoUpdateMode: Version
 UpdateCheckMode: Tags
-CurrentVersion: 27.01.02
-CurrentVersionCode: 27010201
+CurrentVersion: 27.01.02a
+CurrentVersionCode: 27010202
