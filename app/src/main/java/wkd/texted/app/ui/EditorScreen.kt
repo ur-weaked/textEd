@@ -470,6 +470,7 @@ fun EditorScreen(
     val hScroll = rememberScrollState()
     val activeFocusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
+    val haptics = LocalHapticFeedback.current
 
     val latestPreferences by rememberUpdatedState(preferences)
 
