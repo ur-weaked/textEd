@@ -3,8 +3,9 @@
 Quick, easy-to-read updates for **textEd**.
 
 ## 27.01.02a
-- Replaced the active line highlight with a toggleable **Row underline** option in Preferences → Viewport (on by default)
-- Draws a clean edge-to-edge underline across the line number and active row to avoid double highlighting during selection
+- Replaced the active line highlight with a toggleable **Row underline** option in Preferences → Viewport (on by default), drawing a thinner edge-to-edge line across the line number and active row
+- Long-pressing anywhere now selects the word with multi-line handles and opens the action menu; long-pressing already-selected text opens the menu without moving your selection
+- Added **Delete** to the selection menu and fixed cutting after Select All
 
 ## 27.01.02
 - Tapping highlighted text during Select All now opens the action menu; double-tap (or Cancel, Back, blank space, or Select All) dismisses it

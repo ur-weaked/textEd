@@ -1,2 +1,3 @@
-- Replaced the active line highlight with a toggleable Row underline option in Preferences → Viewport (on by default)
-- Draws a clean edge-to-edge underline across the line number and active row to avoid double highlighting during selection
+- Replaced the active line highlight with a toggleable Row underline option (on by default), using a thinner edge-to-edge line across the gutter and active row
+- Long-pressing anywhere now selects the word with multi-line handles and opens the action menu; long-pressing selected text opens the menu without moving it
+- Added Delete to the selection menu and fixed cutting after Select All

@@ -1741,6 +1741,8 @@ fun EditorScreen(
                     newCol = 0,
                 )
             )
+            selectAllActive = false
+            selectionMenuOpen = false
             docVersion++
             activateLine(0, 0, requestFocus = true)
             return
@@ -1769,6 +1771,46 @@ fun EditorScreen(
         } else if (text.isNotEmpty()) {
             copyTextToSystem(text)
             applyLineEdit(TextFieldValue("", selection = TextRange(0)))
+        }
+    }
+
+    fun deleteSelection() {
+        if (readOnly) return
+        if (selectAllActive) {
+            val oldLines = ArrayList(docLines)
+            val oldCont = docContinuations.copyOf()
+            docLines = arrayListOf("")
+            refreshLineMetadata(booleanArrayOf(false), recomputeMaxLen = true)
+            byteSize = 0L
+            pushPatch(
+                LineEditPatch(
+                    startLine = 0,
+                    oldLines = oldLines,
+                    oldContinuations = oldCont,
+                    newLines = listOf(""),
+                    newContinuations = booleanArrayOf(false),
+                    oldLineIndex = activeLineIndex,
+                    oldCol = 0,
+                    newLineIndex = 0,
+                    newCol = 0,
+                )
+            )
+            selectAllActive = false
+            selectionMenuOpen = false
+            docVersion++
+            activateLine(0, 0, requestFocus = true)
+            return
+        }
+        if (activeRange != null) {
+            deleteNormalizedRange(activeRange)
+            return
+        }
+        val sel = activeLineField.selection
+        val text = activeLineField.text
+        if (!sel.collapsed) {
+            val s = sel.min.coerceIn(0, text.length)
+            val e = sel.max.coerceIn(s, text.length)
+            applyLineEdit(TextFieldValue(text.removeRange(s, e), selection = TextRange(s)))
         }
     }
 
@@ -2434,7 +2476,7 @@ fun EditorScreen(
                         }
 
                         fun openSelectionMenuAt(viewportX: Float, viewportY: Float) {
-                            val menuW = with(density) { 270.dp.toPx() }
+                            val menuW = with(density) { 310.dp.toPx() }.coerceAtMost((viewportWidthPx - with(density) { 16.dp.toPx() }).coerceAtLeast(1f))
                             val menuH = with(density) { 52.dp.toPx() }
                             val rawX = (viewportX - menuW / 2f)
                                 .coerceIn(with(density) { 8.dp.toPx() }, (viewportWidthPx - menuW - with(density) { 8.dp.toPx() }).coerceAtLeast(0f))
@@ -2445,6 +2487,41 @@ fun EditorScreen(
                             }
                             selectionMenuOffset = IntOffset(rawX.roundToInt(), rawY.roundToInt())
                             selectionMenuOpen = true
+                        }
+
+                        fun viewportPosForItem(itemIdx: Int, localPos: Offset): Offset {
+                            val itemInfo = lazyListState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == itemIdx }
+                            val itemTop = if (itemInfo != null) {
+                                (itemInfo.offset - lazyListState.layoutInfo.viewportStartOffset).toFloat()
+                            } else {
+                                viewportHeightPx * 0.4f
+                            }
+                            val hPx = if (effectiveWrap) 0f else hScroll.value.toFloat()
+                            return Offset(textLeftPx + localPos.x - hPx, itemTop + localPos.y)
+                        }
+
+                        fun isPosInsideVisualSelection(
+                            itemIdx: Int,
+                            localPos: Offset,
+                            layout: TextLayoutResult?,
+                            lineText: String,
+                            range: NormalizedSelection,
+                        ): Boolean {
+                            val col = (layout?.getOffsetForPosition(localPos) ?: lineText.length).coerceIn(0, lineText.length)
+                            return if (layout != null && itemIdx in range.startLine..range.endLine) {
+                                val vLine = layout.getLineForVerticalPosition(localPos.y.coerceIn(0f, layout.size.height.toFloat()))
+                                val lineLeft = layout.getLineLeft(vLine)
+                                val lineRight = layout.getLineRight(vLine)
+                                val pad = with(density) { 4.dp.toPx() }
+                                val withinX = if (lineText.isEmpty()) {
+                                    localPos.x in (lineLeft - pad)..(lineLeft + with(density) { 24.dp.toPx() })
+                                } else {
+                                    localPos.x in (lineLeft - pad)..(lineRight + pad)
+                                }
+                                withinX && isPosInsideSelection(itemIdx, col, range)
+                            } else {
+                                isPosInsideSelection(itemIdx, col, range)
+                            }
                         }
 
                         // Auto-scroll smoothly while dragging a handle near viewport edges.
@@ -2505,7 +2582,7 @@ fun EditorScreen(
                                             .drawWithContent {
                                                 drawContent()
                                                 if (showRowUnderline) {
-                                                    val strokePx = 1.dp.toPx()
+                                                    val strokePx = 0.5.dp.toPx()
                                                     val layout = visibleLayouts[idx] ?: textLayout
                                                     val lineBottom = if (layout != null && layout.lineCount > 0) {
                                                         val offset = if (!readOnly && activeLineIndex == idx) {
@@ -2670,7 +2747,7 @@ fun EditorScreen(
                                                 },
                                                 modifier = contentMod
                                                     .focusRequester(activeFocusRequester)
-                                                    .pointerInput(idx, docVersion, readOnly) {
+                                                    .pointerInput(idx, docVersion, readOnly, effectiveWrap) {
                                                         awaitEachGesture {
                                                             val down = awaitFirstDown(
                                                                 requireUnconsumed = false,
@@ -2679,33 +2756,61 @@ fun EditorScreen(
                                                             val downTime = down.uptimeMillis
                                                             val downPos = down.position
                                                             var moved = false
+                                                            var released = false
                                                             var upPos = downPos
-                                                            while (true) {
-                                                                val event = awaitPointerEvent(PointerEventPass.Initial)
-                                                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                                                if ((change.position - downPos).getDistance() > viewConfiguration.touchSlop) {
-                                                                    moved = true
+                                                            val endedBeforeLongPress = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                                                                while (true) {
+                                                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                                                    if ((change.position - downPos).getDistance() > viewConfiguration.touchSlop) {
+                                                                        moved = true
+                                                                        break
+                                                                    }
+                                                                    if (change.changedToUp() || !change.pressed) {
+                                                                        upPos = change.position
+                                                                        released = true
+                                                                        break
+                                                                    }
                                                                 }
-                                                                if (change.changedToUp() || !change.pressed) {
-                                                                    upPos = change.position
-                                                                    break
-                                                                }
+                                                                true
                                                             }
-                                                            val now = SystemClock.uptimeMillis()
-                                                            val pressDur = now - downTime
-                                                            if (!moved && pressDur < viewConfiguration.longPressTimeoutMillis) {
-                                                                val isDouble = lastTapLine == idx &&
-                                                                    (now - lastTapTimeMs) in 1L..viewConfiguration.doubleTapTimeoutMillis &&
-                                                                    (upPos - lastTapPos).getDistance() <= viewConfiguration.touchSlop * 3f
-                                                                if (isDouble) {
-                                                                    lastTapLine = -1
-                                                                    lastTapTimeMs = 0L
-                                                                    val offset = activeTextLayout?.getOffsetForPosition(upPos) ?: 0
-                                                                    openWordSelectionAt(idx, offset)
+                                                            if (endedBeforeLongPress == null && !moved && !released) {
+                                                                // Long-press on active line: intercept before stock handles, select word, show handles + popup.
+                                                                lastTapLine = -1
+                                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                                val offset = (visibleLayouts[idx] ?: activeTextLayout)?.getOffsetForPosition(downPos) ?: 0
+                                                                openWordSelectionAt(idx, offset)
+                                                                val vp = viewportPosForItem(idx, downPos)
+                                                                openSelectionMenuAt(vp.x, vp.y)
+                                                                while (true) {
+                                                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                                                    change.consume()
+                                                                    if (change.changedToUp() || !change.pressed) {
+                                                                        break
+                                                                    }
+                                                                }
+                                                            } else if (released && !moved) {
+                                                                val now = SystemClock.uptimeMillis()
+                                                                val pressDur = now - downTime
+                                                                if (pressDur < viewConfiguration.longPressTimeoutMillis) {
+                                                                    val isDouble = lastTapLine == idx &&
+                                                                        (now - lastTapTimeMs) in 1L..viewConfiguration.doubleTapTimeoutMillis &&
+                                                                        (upPos - lastTapPos).getDistance() <= viewConfiguration.touchSlop * 3f
+                                                                    if (isDouble) {
+                                                                        lastTapLine = -1
+                                                                        lastTapTimeMs = 0L
+                                                                        val offset = (visibleLayouts[idx] ?: activeTextLayout)?.getOffsetForPosition(upPos) ?: 0
+                                                                        openWordSelectionAt(idx, offset)
+                                                                        val vp = viewportPosForItem(idx, upPos)
+                                                                        openSelectionMenuAt(vp.x, vp.y)
+                                                                    } else {
+                                                                        lastTapLine = idx
+                                                                        lastTapTimeMs = now
+                                                                        lastTapPos = upPos
+                                                                    }
                                                                 } else {
-                                                                    lastTapLine = idx
-                                                                    lastTapTimeMs = now
-                                                                    lastTapPos = upPos
+                                                                    lastTapLine = -1
                                                                 }
                                                             } else {
                                                                 lastTapLine = -1
@@ -2810,7 +2915,7 @@ fun EditorScreen(
                                                             }
                                                         }
                                                     }
-                                                    .pointerInput(idx, selectMode, activeRange, line, readOnly, effectiveWrap) {
+                                                    .pointerInput(idx, selectMode, selectAllActive, activeRange, line, readOnly, effectiveWrap) {
                                                         detectTapGestures(
                                                             onTap = { pos ->
                                                                 val now = SystemClock.uptimeMillis()
@@ -2818,43 +2923,17 @@ fun EditorScreen(
                                                                 val offset = layout?.getOffsetForPosition(pos) ?: line.length
                                                                 val col = offset.coerceIn(0, line.length)
                                                                 if (selectMode && activeRange != null) {
-                                                                    val insideVisualText = if (layout != null && idx in activeRange.startLine..activeRange.endLine) {
-                                                                        val vLine = layout.getLineForVerticalPosition(pos.y.coerceIn(0f, layout.size.height.toFloat()))
-                                                                        val lineLeft = layout.getLineLeft(vLine)
-                                                                        val lineRight = layout.getLineRight(vLine)
-                                                                        val pad = with(density) { 4.dp.toPx() }
-                                                                        val withinX = if (line.isEmpty()) {
-                                                                            pos.x in (lineLeft - pad)..(lineLeft + with(density) { 24.dp.toPx() })
-                                                                        } else {
-                                                                            pos.x in (lineLeft - pad)..(lineRight + pad)
-                                                                        }
-                                                                        withinX && isPosInsideSelection(idx, col, activeRange)
-                                                                    } else {
-                                                                        isPosInsideSelection(idx, col, activeRange)
-                                                                    }
-                                                                    if (insideVisualText) {
-                                                                        val itemInfo = lazyListState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == idx }
-                                                                        val itemTop = if (itemInfo != null) {
-                                                                            (itemInfo.offset - lazyListState.layoutInfo.viewportStartOffset).toFloat()
-                                                                        } else {
-                                                                            viewportHeightPx * 0.4f
-                                                                        }
-                                                                        val hPx = if (effectiveWrap) 0f else hScroll.value.toFloat()
-                                                                        openSelectionMenuAt(textLeftPx + pos.x - hPx, itemTop + pos.y)
+                                                                    if (isPosInsideVisualSelection(idx, pos, layout, line, activeRange)) {
+                                                                        val vp = viewportPosForItem(idx, pos)
+                                                                        openSelectionMenuAt(vp.x, vp.y)
                                                                     } else if (selectionMenuOpen) {
                                                                         selectionMenuOpen = false
                                                                     } else {
                                                                         clearRangeSelection()
                                                                     }
                                                                 } else if (selectAllActive) {
-                                                                    val itemInfo = lazyListState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == idx }
-                                                                    val itemTop = if (itemInfo != null) {
-                                                                        (itemInfo.offset - lazyListState.layoutInfo.viewportStartOffset).toFloat()
-                                                                    } else {
-                                                                        viewportHeightPx * 0.4f
-                                                                    }
-                                                                    val hPx = if (effectiveWrap) 0f else hScroll.value.toFloat()
-                                                                    openSelectionMenuAt(textLeftPx + pos.x - hPx, itemTop + pos.y)
+                                                                    val vp = viewportPosForItem(idx, pos)
+                                                                    openSelectionMenuAt(vp.x, vp.y)
                                                                 } else {
                                                                     lastTapLine = idx
                                                                     lastTapTimeMs = now
@@ -2862,16 +2941,33 @@ fun EditorScreen(
                                                                     activateLine(idx, col, requestFocus = !readOnly)
                                                                 }
                                                             },
-                                                        onDoubleTap = { pos ->
-                                                            if (selectAllActive) {
-                                                                clearSelectAll()
-                                                            } else {
-                                                                val offset = textLayout?.getOffsetForPosition(pos) ?: 0
-                                                                openWordSelectionAt(idx, offset)
-                                                            }
-                                                        },
-                                                    )
-                                                },
+                                                            onDoubleTap = { pos ->
+                                                                if (selectAllActive) {
+                                                                    clearSelectAll()
+                                                                } else {
+                                                                    val offset = textLayout?.getOffsetForPosition(pos) ?: 0
+                                                                    openWordSelectionAt(idx, offset)
+                                                                }
+                                                            },
+                                                            onLongPress = { pos ->
+                                                                val layout = textLayout
+                                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                                val alreadySelected = selectAllActive || (
+                                                                    selectMode && activeRange != null &&
+                                                                        isPosInsideVisualSelection(idx, pos, layout, line, activeRange)
+                                                                    )
+                                                                if (alreadySelected) {
+                                                                    val vp = viewportPosForItem(idx, pos)
+                                                                    openSelectionMenuAt(vp.x, vp.y)
+                                                                } else {
+                                                                    val offset = layout?.getOffsetForPosition(pos) ?: 0
+                                                                    openWordSelectionAt(idx, offset)
+                                                                    val vp = viewportPosForItem(idx, pos)
+                                                                    openSelectionMenuAt(vp.x, vp.y)
+                                                                }
+                                                            },
+                                                        )
+                                                    },
                                             )
                                         }
                                     }
@@ -3103,51 +3199,63 @@ fun EditorScreen(
                                     shadowElevation = 6.dp,
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                                        modifier = Modifier
+                                            .horizontalScroll(rememberScrollState())
+                                            .padding(horizontal = 4.dp, vertical = 2.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        TextButton(
-                                            onClick = {
-                                                copySelection()
-                                                clearRangeSelection()
-                                                clearSelectAll()
-                                            },
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                        ) { Text("Copy", fontSize = 13.sp) }
+                                        @Composable
+                                        fun PopupAction(
+                                            label: String,
+                                            muted: Boolean = false,
+                                            onClick: () -> Unit,
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .clickable(onClick = onClick)
+                                                    .padding(horizontal = 9.dp, vertical = 8.dp),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Text(
+                                                    text = label,
+                                                    fontSize = 13.sp,
+                                                    fontWeight = if (muted) FontWeight.Normal else FontWeight.Medium,
+                                                    color = if (muted) {
+                                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                                    } else {
+                                                        MaterialTheme.colorScheme.primary
+                                                    },
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                )
+                                            }
+                                        }
+                                        PopupAction("Copy") {
+                                            copySelection()
+                                            clearRangeSelection()
+                                            clearSelectAll()
+                                        }
                                         if (!readOnly) {
-                                            TextButton(
-                                                onClick = {
-                                                    cutSelection()
-                                                    selectionMenuOpen = false
-                                                },
-                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                            ) { Text("Cut", fontSize = 13.sp) }
-                                            TextButton(
-                                                onClick = {
-                                                    pasteAtCursor()
-                                                    selectionMenuOpen = false
-                                                },
-                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                            ) { Text("Paste", fontSize = 13.sp) }
+                                            PopupAction("Cut") {
+                                                cutSelection()
+                                                selectionMenuOpen = false
+                                            }
+                                            PopupAction("Paste") {
+                                                pasteAtCursor()
+                                                selectionMenuOpen = false
+                                            }
+                                            PopupAction("Delete") {
+                                                deleteSelection()
+                                                selectionMenuOpen = false
+                                            }
                                         }
                                         if (!selectAllActive) {
-                                            TextButton(
-                                                onClick = { activateSelectAll() },
-                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                            ) { Text("All", fontSize = 13.sp) }
+                                            PopupAction("All") { activateSelectAll() }
                                         }
-                                        TextButton(
-                                            onClick = {
-                                                clearRangeSelection()
-                                                clearSelectAll()
-                                            },
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                        ) {
-                                            Text(
-                                                "Cancel",
-                                                fontSize = 13.sp,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
+                                        PopupAction("Cancel", muted = true) {
+                                            clearRangeSelection()
+                                            clearSelectAll()
                                         }
                                     }
                                 }
