@@ -77,6 +77,7 @@ object LineBuffer {
     /** Android Binder IPC rejects payloads near ~1 MB with TransactionTooLargeException. */
     const val MAX_SYSTEM_CLIPBOARD_BYTES: Int = 512 * 1024
     const val MAX_UNDO_PATCHES: Int = 1_000
+    const val MAX_UNDO_CHARS: Long = 8L * 1024L * 1024L
 
     /**
      * Streams a file line-by-line from [inputStream] without allocating full-file
@@ -402,77 +403,6 @@ object LineBuffer {
             if (truncated) break
         }
         return LineSearchResult(matches = matches, truncated = truncated)
-    }
-
-    fun replaceAll(
-        lines: List<String>,
-        query: String,
-        replacement: String,
-        caseSensitive: Boolean = false,
-        wholeWord: Boolean = false,
-        useRegex: Boolean = false,
-    ): Pair<ArrayList<String>, Int> {
-        if (query.isEmpty() || lines.isEmpty()) return ArrayList(lines) to 0
-        val compiled = if (wholeWord || useRegex) {
-            val basePattern = if (useRegex) query else Pattern.quote(query)
-            val wrapped = if (wholeWord) "\\b(?:$basePattern)\\b" else basePattern
-            val flags = if (caseSensitive) 0 else Pattern.CASE_INSENSITIVE or Pattern.UNICODE_CASE
-            try {
-                Pattern.compile(wrapped, flags)
-            } catch (_: Exception) {
-                return ArrayList(lines) to 0
-            }
-        } else {
-            null
-        }
-
-        var count = 0
-        val out = ArrayList<String>(lines.size)
-        for (line in lines) {
-            if (line.isEmpty()) {
-                out.add(line)
-                continue
-            }
-            if (compiled == null) {
-                var start = 0
-                var sb: StringBuilder? = null
-                while (start <= line.length - query.length) {
-                    val idx = line.indexOf(query, startIndex = start, ignoreCase = !caseSensitive)
-                    if (idx < 0) break
-                    if (sb == null) sb = StringBuilder(line.length)
-                    sb.append(line, start, idx).append(replacement)
-                    count++
-                    start = idx + query.length
-                }
-                if (sb != null) {
-                    sb.append(line, start, line.length)
-                    out.add(sb.toString())
-                } else {
-                    out.add(line)
-                }
-            } else {
-                val matcher = compiled.matcher(line)
-                val sb = StringBuilder(line.length)
-                var cursor = 0
-                var lineMatched = false
-                while (matcher.find()) {
-                    val s = matcher.start()
-                    val e = matcher.end()
-                    if (s == e) continue
-                    lineMatched = true
-                    sb.append(line, cursor, s).append(replacement)
-                    cursor = e
-                    count++
-                }
-                if (lineMatched) {
-                    sb.append(line, cursor, line.length)
-                    out.add(sb.toString())
-                } else {
-                    out.add(line)
-                }
-            }
-        }
-        return out to count
     }
 
     /** Replaces all matches and emits sequential per-match [TextDelta] entries for per-word undo. */

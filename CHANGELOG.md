@@ -2,6 +2,12 @@
 
 Quick, easy-to-read updates for **textEd**.
 
+## 27.01.02
+- Single-tapping text during Select All now opens the floating Copy/Cut/Paste/Cancel menu instead of dismissing; double-tap (or Cancel, Back, blank bottom area, or Select All button) dismisses it
+- System "Select all" menu action and Ctrl+A now select the entire document instead of only the active wrapped line
+- Added an 8 MB char cap to undo history (keeping at least one entry) and fixed exact UTF-8 byte counts on undo, redo, and Replace All
+- Cleaned up unused `LineBuffer.replaceAll` helper and unused `ic_launcher_foreground_sage` color resource
+
 ## 27.01.01
 - Added seasonal and rare-date greetings (Holidays, New Year from Dec 31 11 PM, Leap Day, Day 0x100) replacing the empty editor placeholder
 - Fixed tapping the blank viewport not opening the keyboard on first tap by filling the empty area and settling focus before showing the IME
